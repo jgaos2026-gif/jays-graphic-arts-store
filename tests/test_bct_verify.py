@@ -14,6 +14,20 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import bct_verify  # noqa: E402
 from jga import JGAError, JGAStore  # noqa: E402
 
+
+def setUpModule():
+    # Fake test key only (never a real key): record_payment() is
+    # fail-closed and refuses to record anything with no key set.
+    setUpModule._saved = os.environ.get("STRIPE_SECRET_KEY")
+    os.environ["STRIPE_SECRET_KEY"] = "sk_test_fake_for_tests_only"
+
+
+def tearDownModule():
+    if setUpModule._saved is None:
+        os.environ.pop("STRIPE_SECRET_KEY", None)
+    else:
+        os.environ["STRIPE_SECRET_KEY"] = setUpModule._saved
+
 # Pinned cross-language values: computed from the TypeScript hashOf
 # (sb688-public src/utils/hash.ts) via node — the Python hashes must
 # match byte-for-byte, or the two verifiers disagree.
@@ -326,12 +340,8 @@ class OrderGateTests(unittest.TestCase):
         self.assertEqual(store.orders[oid]["state"], "PROOF_APPROVED")
         self.assertEqual(store.orders[oid]["proof"], "approved")
         # Full payment, then delivery — the whole chain stays certified.
-        store.record_payment(owner, oid, "pi_testbct0001",
-                             order["price_cents"], "full",
-                             {"id": "pi_testbct0001", "status": "succeeded",
-                              "currency": "usd", "livemode": False,
-                              "amount_received": order["price_cents"],
-                              "metadata": {"order_id": oid}})
+        store.record_payment(owner, oid, "pi_test_bct_0001",
+                             order["price_cents"], "full")
         store.set_order_state(owner, oid, "DELIVERED")
         self.assertEqual(store.orders[oid]["state"], "DELIVERED")
         self.assertTrue(store.orders[oid]["clean_files_released"])
