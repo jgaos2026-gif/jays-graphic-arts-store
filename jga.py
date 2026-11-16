@@ -12,25 +12,46 @@ Real rules, unchanged from the business:
 - Vistaprint print pricing: final = (Vistaprint cost x 1.20 +
   delivery at cost) x 1.05, full breakdown shown. Delivery is never
   marked up.
-- Stripe is TEST MODE (account "Jays graphic arts sandbox",
-  acct_1UY8LtRyup299Dc0, livemode false) until John finishes
-  Dashboard verification. The payment links below are the real
-  test-mode links from that account, copied verbatim — no new
-  products were created. Social Design and Design Subscription have
-  NO Stripe price yet: they are ordered in-app and billed by the
-  owner from the Stripe Dashboard (invoice / payment link).
+- Stripe mode follows the environment: STRIPE_SECRET_KEY starting
+  with sk_live_ means LIVE (real money — live payment links only,
+  never a test link), sk_test_ means TEST (the sandbox account's
+  links below), unset means NOT CONFIGURED (Stripe shown
+  unavailable, no payment links served, no payments recorded).
+  Live payment links come from the STRIPE_LIVE_LINKS env var (JSON:
+  {"quick": {"full": "...", "deposit": "...", "balance": "..."}, ...});
+  a live package with no live link configured reports that link as
+  "not_configured" — never a test link. Social Design and Design
+  Subscription have NO Stripe price yet: they are ordered in-app and
+  billed by the owner from the Stripe Dashboard (invoice / payment
+  link).
 - Money is receipt-only: the app records cleared Stripe payments
-  (a Stripe object id is required); it moves no bank funds.
+  only after retrieving and verifying the PaymentIntent directly
+  with Stripe (server-side): succeeded, USD, the exact expected
+  amount, bound to the order by metadata[order_id], and in the mode
+  matching the configured key (live key = live payments only, test
+  key = test only). A PaymentIntent already recorded on any order
+  is refused (cross-order replay). The app moves no bank funds.
+  record_payment() is fail-closed on mode: with no key configured
+  no payment is recorded at all.
+- Artist tier discounts (Talent Agent Plus tiers, applied to JGA
+  orders by discount code): Starter 30% (ARTIST30), Pro 40%
+  (ARTIST40), Full Label 50% (ARTIST50). The 11VT reference rates
+  (V1 15%, V2 7.5%, V3 3.5%, V4 5%, V5 2%, V6 15%, V7 12%, V8 20%,
+  V9 10%, V10 8%, V11 2%) are recorded in ELEVEN_VT_RATES for the
+  owner's reference; this store's own durable ledger uses the
+  Brick 1 10-bucket allocation (supabase_store.py), not 11VT.
 - Privacy: a signed-in client sees ONLY their own orders. The owner
   sees all orders. Signed-out visitors see only the public catalog.
 """
 import bct_verify
 import hashlib
+import json
+import os
+import re
 import secrets
 import time
-import re
 
-VERSION = "1.0.0-render"
+VERSION = "1.2.0-render"
 
 BUSINESS = {
     "name": "Jay's Graphic Arts LLC",
@@ -40,6 +61,131 @@ BUSINESS = {
     "email": "johnarenz@jaysgraphicarts.com",
     "terms": "35% to start, balance before final clean files, "
              "proof approval before anything is final.",
+}
+
+# -- Stripe mode + live links (env-driven, read at call time) ---------
+# Mode is derived ONLY from the STRIPE_SECRET_KEY prefix, never from
+# a stored flag: "live" (sk_live_), "test" (sk_test_),
+# "not_configured" (unset or anything else). No key value is ever
+# returned, logged, or included in any response — mode string only.
+# Fake keys (sk_test_/sk_live_ + anything) are for tests only.
+LIVE_LINK_BASE = "https://buy.stripe.com/"
+NOT_CONFIGURED = "not_configured"
+
+
+def stripe_mode():
+    """Current Stripe mode from STRIPE_SECRET_KEY (call-time read, so
+    tests and a key change without restart both see the live value)."""
+    key = os.environ.get("STRIPE_SECRET_KEY") or ""
+    if key.startswith("sk_live_"):
+        return "live"
+    if key.startswith("sk_test_"):
+        return "test"
+    return NOT_CONFIGURED
+
+
+def stripe_status():
+    """Health-safe Stripe status: mode + configured flags only.
+    Never contains any key value. `publishable_key_mode_matches` is
+    False when a publishable key is set for the other mode (e.g. a
+    pk_test_ key while the secret key is live) — a misconfiguration
+    John should fix in Render; it does not block the app."""
+    mode = stripe_mode()
+    pub = os.environ.get("STRIPE_PUBLISHABLE_KEY") or ""
+    pub_mode = None
+    if pub.startswith("pk_live_"):
+        pub_mode = "live"
+    elif pub.startswith("pk_test_"):
+        pub_mode = "test"
+    return {
+        "mode": mode,
+        "configured": mode != NOT_CONFIGURED,
+        "publishable_configured": bool(pub),
+        "publishable_key_mode_matches": (None if pub_mode is None
+                                         else pub_mode == mode),
+    }
+
+
+def _live_links_from_env():
+    """Parse STRIPE_LIVE_LINKS (JSON: package id -> {full, deposit,
+    balance} of live buy.stripe.com links). Malformed JSON, a
+    non-object, a non-https link, or a link containing '/test_'
+    is treated as not configured for that slot — never served, never
+    a crash. Returns {} when the var is unset."""
+    raw = os.environ.get("STRIPE_LIVE_LINKS") or ""
+    if not raw.strip():
+        return {}
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for pkg_id, links in data.items():
+        if not isinstance(links, dict):
+            continue
+        clean = {}
+        for kind in ("full", "deposit", "balance"):
+            url = links.get(kind)
+            if (isinstance(url, str) and url.startswith(LIVE_LINK_BASE)
+                    and "/test_" not in url):
+                clean[kind] = url
+        if clean:
+            out[pkg_id] = clean
+    return out
+
+
+def resolved_package_links(pkg):
+    """The payment links to serve for one package in the current
+    mode. Test mode: the hardcoded test links, exactly as before.
+    Live mode: the live links from STRIPE_LIVE_LINKS; any slot with
+    no live link configured returns the literal marker
+    "not_configured" — a test link is NEVER served in live mode.
+    Not configured: every slot is "not_configured" (Stripe shown
+    unavailable). Packages with no Stripe price at all keep None."""
+    mode = stripe_mode()
+    result = {}
+    for kind, field in (("full", "full_link"), ("deposit", "deposit_link"),
+                        ("balance", "balance_link")):
+        if pkg.get(field) is None and pkg.get("price_id") is None:
+            result[kind] = None
+            continue
+        if mode == "test":
+            result[kind] = pkg.get(field)
+        elif mode == "live":
+            result[kind] = _live_links_from_env().get(pkg["id"], {}).get(kind, NOT_CONFIGURED)
+        else:
+            result[kind] = NOT_CONFIGURED
+    return result
+
+
+def package_with_resolved_links(pkg):
+    """A copy of a package dict with its payment links resolved for
+    the current Stripe mode (what the public catalog and
+    /api/stripe/links serve)."""
+    view = {k: v for k, v in pkg.items()}
+    view.update({k + "_link": v for k, v in resolved_package_links(pkg).items()})
+    return view
+
+# Artist tier discounts (Talent Agent Plus tiers -> JGA orders).
+# Discount applies to the package price; the 35% deposit is then 35%
+# of the discounted price. Codes are entered by the client at order
+# time; the code used is recorded on the order.
+TIER_DISCOUNTS = {
+    "starter": {"pct": 30, "code": "ARTIST30"},
+    "pro": {"pct": 40, "code": "ARTIST40"},
+    "full-label": {"pct": 50, "code": "ARTIST50"},
+}
+DISCOUNT_CODES = {d["code"]: (tier, d["pct"])
+                  for tier, d in TIER_DISCOUNTS.items()}
+
+# 11VT reference rates (owner reference only — this store's ledger
+# uses the Brick 1 10-bucket allocation, not 11VT; see
+# supabase_store.py. Do not edit without John's say-so.)
+ELEVEN_VT_RATES = {
+    "V1": 15, "V2": 7.5, "V3": 3.5, "V4": 5, "V5": 2, "V6": 15,
+    "V7": 12, "V8": 20, "V9": 10, "V10": 8, "V11": 2,
 }
 
 # Stripe test-mode catalog (acct_1UY8LtRyup299Dc0, livemode false).
@@ -305,21 +451,37 @@ class JGAStore:
 
     # -- public catalog ------------------------------------------------
     def public_catalog(self):
+        mode = stripe_mode()
+        if mode == "live":
+            notice = ("Stripe is LIVE — real payments on the live "
+                      "Jaysgraphicarts account. Pay only through the "
+                      "links shown here.")
+            account = "Jaysgraphicarts"
+        elif mode == "test":
+            notice = ("Stripe is in TEST MODE. No real money moves.")
+            account = "Jays graphic arts sandbox"
+        else:
+            notice = ("Stripe is not configured yet — payment links "
+                      "are unavailable until the owner sets the Stripe "
+                      "keys. You can still place an order; the owner "
+                      "will send a payment link.")
+            account = None
         return {
             "business": BUSINESS,
             "services": SERVICES,
-            "packages": [{k: v for k, v in p.items()} for p in PACKAGES],
+            "packages": [package_with_resolved_links(p) for p in PACKAGES],
             "print_products": PRINT_PRODUCTS,
             "process": ["Discover", "Direction", "Design", "Revise", "Deliver"],
             "design_directions": ["Street Bold", "Quiet Premium",
                                   "Community Warmth", "Digital Rhythm"],
             "terms": BUSINESS["terms"],
+            "artist_discounts": {
+                tier: {"pct": d["pct"], "code": d["code"]}
+                for tier, d in TIER_DISCOUNTS.items()},
             "stripe": {
-                "mode": "test",
-                "notice": "Stripe is in TEST MODE until the owner finishes "
-                          "verification in the Stripe Dashboard. No real "
-                          "money moves.",
-                "account": "Jays graphic arts sandbox",
+                "mode": mode,
+                "notice": notice,
+                "account": account,
             },
             "vistaprint": {
                 "formula": "final = (Vistaprint cost x 1.20 + delivery at "
@@ -333,15 +495,26 @@ class JGAStore:
         }
 
     def stripe_links(self):
-        return {"mode": "test",
-                "notice": "Test mode — no real money moves until the owner "
-                          "finishes Stripe verification.",
-                "packages": [{k: v for k, v in p.items()} for p in PACKAGES]}
+        mode = stripe_mode()
+        if mode == "live":
+            notice = ("Live mode — live payment links only. A link "
+                      "shown as \"not_configured\" has no live link "
+                      "set up yet; no test link is ever served here.")
+        elif mode == "test":
+            notice = "Test mode — no real money moves."
+        else:
+            notice = ("Stripe is not configured — no payment links "
+                      "available until the owner sets the Stripe keys.")
+        return {"mode": mode,
+                "notice": notice,
+                "packages": [package_with_resolved_links(p)
+                             for p in PACKAGES]}
 
     # -- orders ---------------------------------------------------------
     def create_order(self, token, package_id=None, service_id=None,
                      brief="", print_product_id=None,
-                     vistaprint_cost_cents=None, delivery_cents=None):
+                     vistaprint_cost_cents=None, delivery_cents=None,
+                     discount_code=None):
         cid = self._require_client(token)
         if not (brief or "").strip() and not package_id and not service_id:
             raise JGAError("tell us what you need — a package, a service, or a brief")
@@ -350,7 +523,15 @@ class JGAStore:
                  "state": "REQUESTED", "proof": "none",
                  "deposit_paid": False, "balance_paid": False,
                  "paid_in_full": False, "payments": [],
-                 "vistaprint": None, "clean_files_released": False}
+                 "vistaprint": None, "clean_files_released": False,
+                 "discount_code": None, "discount_pct": 0,
+                 "full_price_cents": None}
+        if discount_code:
+            code = (discount_code or "").strip().upper()
+            if code not in DISCOUNT_CODES:
+                raise JGAError("unknown discount code")
+            order["discount_code"] = code
+            order["discount_pct"] = DISCOUNT_CODES[code][1]
         if package_id:
             pkg = next((p for p in PACKAGES if p["id"] == package_id), None)
             if pkg is None:
@@ -358,8 +539,12 @@ class JGAStore:
             if pkg["billing"] == "monthly":
                 raise JGAError("subscriptions are ordered in-app and billed "
                                "by the owner from the Stripe Dashboard")
+            price = pkg["price_cents"]
+            if order["discount_pct"]:
+                order["full_price_cents"] = price
+                price = price * (100 - order["discount_pct"]) // 100
             order.update({"kind": "package", "package_id": pkg["id"],
-                          "title": pkg["name"], "price_cents": pkg["price_cents"]})
+                          "title": pkg["name"], "price_cents": price})
         elif print_product_id:
             prod = next((p for p in PRINT_PRODUCTS if p["id"] == print_product_id), None)
             if prod is None:
@@ -379,6 +564,9 @@ class JGAStore:
             if price is None:
                 raise JGAError("this service is quoted up front — write your "
                                "brief and the owner will quote it")
+            if order["discount_pct"]:
+                order["full_price_cents"] = price
+                price = price * (100 - order["discount_pct"]) // 100
             order.update({"kind": "service", "service_id": svc["id"],
                           "title": svc["name"], "price_cents": price})
         else:
@@ -393,7 +581,12 @@ class JGAStore:
         return self._order_view(order, cid)
 
     def set_print_quote(self, token, order_id, vistaprint_cost_cents, delivery_cents):
-        """Set the final print price from an owner-entered supplier quote."""
+        """Set the final print price from an owner-entered supplier quote.
+
+        The 35% deposit is computed from the owner-set price; an
+        artist discount code on the order (if any) applies to the
+        quoted price first, and the pre-discount total is recorded
+        as full_price_cents."""
         self._require_owner(token)
         order = self.orders.get(order_id)
         if order is None:
@@ -404,9 +597,13 @@ class JGAStore:
             raise JGAError("print quote has already been set")
         quote = vistaprint_quote(vistaprint_cost_cents, delivery_cents)
         order["vistaprint"] = quote
-        order["price_cents"] = quote["total_cents"]
-        order["deposit_cents"] = deposit_cents(order["price_cents"])
-        order["balance_cents"] = order["price_cents"] - order["deposit_cents"]
+        total = quote["total_cents"]
+        if order.get("discount_pct"):
+            order["full_price_cents"] = total
+            total = total * (100 - order["discount_pct"]) // 100
+        order["price_cents"] = total
+        order["deposit_cents"] = deposit_cents(total)
+        order["balance_cents"] = total - order["deposit_cents"]
         order["quote_pending"] = False
         order["quote_set_at"] = int(time.time())
         return self._order_view(order)
@@ -443,6 +640,37 @@ class JGAStore:
         if kind == "client" and order["client_id"] != principal:
             raise JGAError("that order is not yours")
         return self._order_view(order)
+
+    def bct_status(self, token):
+        """Owner-only Prove-it panel data: for every order, the
+        recorded chain head, the hash the current state SHOULD have,
+        and whether they match — plus every recorded BCT rejection.
+        A mismatch means the chain head does not anchor the order's
+        current state (tampered head, stale head, or a transition
+        that bypassed the gate) and must be investigated, never
+        ignored. Heads are hashes, never secrets."""
+        self._require_owner(token)
+        orders = []
+        for oid, order in self.orders.items():
+            expected = bct_verify.state_hash(
+                {"order_id": oid, "state": order["state"]})
+            head = self._bct_chain_head.get(oid)
+            orders.append({
+                "order_id": oid,
+                "state": order["state"],
+                "proof": order["proof"],
+                "chain_head": head,
+                "expected_state_hash": expected,
+                "verified": head == expected,
+                "has_chain": head is not None,
+            })
+        return {"orders": orders,
+                "rejections": list(self._bct_rejections),
+                "note": "Verified means the recorded chain head equals "
+                        "the hash of the order's current state. An "
+                        "order with no chain yet (no state change since "
+                        "it was placed) has has_chain false and is not "
+                        "a failure — its first transition certifies it."}
 
     def _bct_certify_order_transition(self, order, to_state):
         """BCT gate (milestone 2): an order state change is certified only
@@ -500,8 +728,6 @@ class JGAStore:
             raise JGAError("no such order")
         if state not in ORDER_STATES:
             raise JGAError("unknown order state")
-        if order.get("price_cents") is None:
-            raise JGAError("print order cannot advance until the owner sets its Vistaprint quote")
         cur = order["state"]
         allowed = {
             "REQUESTED": ["IN_DESIGN", "CANCELLED"],
@@ -513,6 +739,8 @@ class JGAStore:
         }
         if state not in allowed.get(cur, []):
             raise JGAError("cannot move an order from %s to %s" % (cur, state))
+        if order.get("price_cents") is None:
+            raise JGAError("print order cannot advance until the owner sets its Vistaprint quote")
         if state == "DELIVERED":
             if order["proof"] != "approved":
                 raise JGAError("clean files release only after the client "
@@ -532,19 +760,39 @@ class JGAStore:
     def record_payment(self, token, order_id, stripe_object_id,
                        amount_cents, kind, verified_payment=None):
         """Record a CLEARED Stripe payment. Receipt-only: the app moves
-        no bank funds. The amount must equal what is owed for that kind,
-        and a Stripe object id (pi_ / cs_ / ch_ / in_) is required."""
+        no bank funds. The payment MUST have been retrieved and verified
+        directly with Stripe first (verified_payment, from
+        server.verify_stripe_payment): a succeeded USD PaymentIntent,
+        pi_ only, bound to this order by metadata[order_id], with
+        amount_received equal to what is owed for that kind, and its
+        livemode must match the configured Stripe key — a live key
+        accepts live payments only, a test key test payments only, and
+        with no key configured nothing is recorded at all. A
+        PaymentIntent already recorded on any order is refused
+        (cross-order replay). A balance cannot be recorded before the
+        deposit; a full payment cannot be combined with a prior
+        deposit or balance. The mode is stored on the payment record."""
         self._require_owner(token)
         order = self.orders.get(order_id)
         if order is None:
             raise JGAError("no such order")
+        if order.get("price_cents") is None:
+            raise JGAError("payment cannot be accepted before the order is priced")
         if not isinstance(verified_payment, dict):
             raise JGAError("payment must be retrieved and verified directly with Stripe")
         metadata = verified_payment.get("metadata")
+        mode = stripe_mode()
+        if mode == NOT_CONFIGURED:
+            raise JGAError("Stripe is not configured — set "
+                           "STRIPE_SECRET_KEY before recording payments")
+        payment_mode = "live" if verified_payment.get("livemode") else "test"
+        if payment_mode != mode:
+            raise JGAError("that payment is a %s-mode payment but Stripe "
+                           "is configured in %s mode — refusing to record "
+                           "it" % (payment_mode, mode))
         if (verified_payment.get("id") != stripe_object_id
                 or verified_payment.get("status") != "succeeded"
                 or verified_payment.get("currency") != "usd"
-                or verified_payment.get("livemode") is not False
                 or not isinstance(metadata, dict)
                 or metadata.get("order_id") != order_id):
             raise JGAError("Stripe payment verification failed or PaymentIntent is not bound to this order")
@@ -576,7 +824,8 @@ class JGAStore:
                 raise JGAError("full payment already recorded")
         order["payments"].append({"stripe_object_id": stripe_object_id,
                                   "amount_cents": int(amount_cents),
-                                  "kind": kind})
+                                  "kind": kind,
+                                  "stripe_mode": payment_mode})
         if kind in ("deposit", "full"):
             order["deposit_paid"] = True
         if kind in ("balance", "full"):
