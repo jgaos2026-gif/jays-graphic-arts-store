@@ -228,61 +228,93 @@ class RecordPaymentMatrixTests(EnvCase):
         self.set_env(secret=mode_secret)
         return _store_with_order()
 
+    def _verified(self, order_id, pid, amount, livemode):
+        """A fake server-verified PaymentIntent dict, shaped like what
+        server.verify_stripe_payment returns for a succeeded payment."""
+        return {"id": pid, "status": "succeeded", "currency": "usd",
+                "livemode": livemode, "metadata": {"order_id": order_id},
+                "amount_received": amount}
+
     def test_test_payment_accepted_with_test_key(self):
         store, owner, _c, order = self._order(FAKE_TEST_KEY)
+        verified = self._verified(order["order_id"], "pi_testdeposit",
+                                  order["deposit_cents"], False)
         out = store.record_payment(owner, order["order_id"],
-                                   "pi_test_deposit", order["deposit_cents"],
-                                   "deposit", livemode=False)
+                                   "pi_testdeposit", order["deposit_cents"],
+                                   "deposit", verified_payment=verified)
         self.assertTrue(out["deposit_paid"])
         self.assertEqual(out["payments"][0]["stripe_mode"], "test")
 
     def test_live_payment_rejected_with_test_key(self):
         store, owner, _c, order = self._order(FAKE_TEST_KEY)
+        verified = self._verified(order["order_id"], "pi_livedeposit",
+                                  order["deposit_cents"], True)
         with self.assertRaises(JGAError):
             store.record_payment(owner, order["order_id"],
-                                 "pi_live_deposit", order["deposit_cents"],
-                                 "deposit", livemode=True)
+                                 "pi_livedeposit", order["deposit_cents"],
+                                 "deposit", verified_payment=verified)
         self.assertFalse(store.orders[order["order_id"]]["deposit_paid"])
 
     def test_live_payment_accepted_with_live_key(self):
         store, owner, _c, order = self._order(FAKE_LIVE_KEY)
+        verified = self._verified(order["order_id"], "pi_livedeposit",
+                                  order["deposit_cents"], True)
         out = store.record_payment(owner, order["order_id"],
-                                   "pi_live_deposit", order["deposit_cents"],
-                                   "deposit", livemode=True)
+                                   "pi_livedeposit", order["deposit_cents"],
+                                   "deposit", verified_payment=verified)
         self.assertTrue(out["deposit_paid"])
         self.assertEqual(out["payments"][0]["stripe_mode"], "live")
 
     def test_test_payment_rejected_with_live_key(self):
         store, owner, _c, order = self._order(FAKE_LIVE_KEY)
+        verified = self._verified(order["order_id"], "pi_testdeposit",
+                                  order["deposit_cents"], False)
         with self.assertRaises(JGAError):
             store.record_payment(owner, order["order_id"],
-                                 "pi_test_deposit", order["deposit_cents"],
-                                 "deposit", livemode=False)
+                                 "pi_testdeposit", order["deposit_cents"],
+                                 "deposit", verified_payment=verified)
         self.assertFalse(store.orders[order["order_id"]]["deposit_paid"])
 
-    def test_undeclared_payment_follows_configured_mode(self):
+    def test_unverified_payment_is_refused(self):
         store, owner, _c, order = self._order(FAKE_LIVE_KEY)
+        with self.assertRaises(JGAError):
+            store.record_payment(owner, order["order_id"],
+                                 "pi_livefull", order["price_cents"],
+                                 "full")
+        self.assertEqual(store.orders[order["order_id"]]["payments"], [])
+
+    def test_verified_live_payment_follows_configured_mode(self):
+        store, owner, _c, order = self._order(FAKE_LIVE_KEY)
+        verified = self._verified(order["order_id"], "pi_livefull",
+                                  order["price_cents"], True)
         out = store.record_payment(owner, order["order_id"],
-                                   "pi_live_full", order["price_cents"],
-                                   "full")
+                                   "pi_livefull", order["price_cents"],
+                                   "full", verified_payment=verified)
         self.assertTrue(out["paid_in_full"])
         self.assertEqual(out["payments"][0]["stripe_mode"], "live")
 
     def test_no_key_configured_records_nothing(self):
         self.set_env()
         store, owner, _c, order = _store_with_order()
-        for flag in (None, True, False):
+        verified_test = self._verified(order["order_id"], "pi_anything",
+                                       order["deposit_cents"], False)
+        verified_live = self._verified(order["order_id"], "pi_anything",
+                                       order["deposit_cents"], True)
+        for verified in (None, verified_test, verified_live):
             with self.assertRaises(JGAError):
                 store.record_payment(owner, order["order_id"],
                                      "pi_anything", order["deposit_cents"],
-                                     "deposit", livemode=flag)
+                                     "deposit", verified_payment=verified)
         self.assertEqual(store.orders[order["order_id"]]["payments"], [])
 
     def test_full_live_flow_to_delivery(self):
         store, owner, client, order = self._order(FAKE_LIVE_KEY)
         oid = order["order_id"]
-        store.record_payment(owner, oid, "pi_live_full",
-                             order["price_cents"], "full", livemode=True)
+        verified = self._verified(oid, "pi_livefull",
+                                  order["price_cents"], True)
+        store.record_payment(owner, oid, "pi_livefull",
+                             order["price_cents"], "full",
+                             verified_payment=verified)
         store.set_order_state(owner, oid, "IN_DESIGN")
         store.set_order_state(owner, oid, "PROOF_SENT")
         store.approve_proof(client, oid)
@@ -448,13 +480,15 @@ class ServerModeTests(EnvCase):
 
     def test_owner_eleven_vt_rates(self):
         self.set_env(secret=FAKE_TEST_KEY)
+        os.environ["JGA_OWNER_SETUP_TOKEN"] = "test-only-bootstrap-token"
         # Owner may already be set up by another test module sharing
         # this process's server app — log in, setting up only if needed.
         s, body = _call(self.base, "/api/login-owner",
                         {"password": "owner-pass-123"})
         if s != 200:
             s, _ = _call(self.base, "/api/setup-owner",
-                         {"password": "owner-pass-123"})
+                         {"password": "owner-pass-123",
+                          "setup_token": "test-only-bootstrap-token"})
             self.assertEqual(s, 200)
             s, body = _call(self.base, "/api/login-owner",
                             {"password": "owner-pass-123"})

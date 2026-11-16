@@ -43,11 +43,17 @@ def call(base, path, body=None, token=None):
 class TestJGA(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Fake test key only (never a real key): record_payment() is
+        # fail-closed and refuses to record anything with no key set.
+        cls._saved_key = os.environ.get("STRIPE_SECRET_KEY")
+        os.environ["STRIPE_SECRET_KEY"] = "sk_test_fake_for_tests_only"
+        cls._saved_token = os.environ.get("JGA_OWNER_SETUP_TOKEN")
+        os.environ["JGA_OWNER_SETUP_TOKEN"] = "test-only-bootstrap-token"
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         cls.port = cls.srv.server_address[1]
         cls.base = "http://127.0.0.1:%d" % cls.port
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-        os.environ["JGA_OWNER_SETUP_TOKEN"] = "test-only-bootstrap-token"
+        cls._saved_verify = server_module.verify_stripe_payment
         def fake_stripe_payment(payment_intent_id, expected_amount_cents, order_id):
             if not isinstance(payment_intent_id, str) or not payment_intent_id.startswith("pi_"):
                 from jga import JGAError
@@ -67,6 +73,15 @@ class TestJGA(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
+        server_module.verify_stripe_payment = cls._saved_verify
+        if cls._saved_token is None:
+            os.environ.pop("JGA_OWNER_SETUP_TOKEN", None)
+        else:
+            os.environ["JGA_OWNER_SETUP_TOKEN"] = cls._saved_token
+        if cls._saved_key is None:
+            os.environ.pop("STRIPE_SECRET_KEY", None)
+        else:
+            os.environ["STRIPE_SECRET_KEY"] = cls._saved_key
 
     def test_health_and_public(self):
         s, h = call(self.base, "/api/health")

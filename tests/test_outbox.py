@@ -137,12 +137,25 @@ class TestOutboxServer(unittest.TestCase):
         # Fake test key only (never a real key).
         cls._saved_key = os.environ.get("STRIPE_SECRET_KEY")
         os.environ["STRIPE_SECRET_KEY"] = "sk_test_fake_for_tests_only"
+        cls._saved_token = os.environ.get("JGA_OWNER_SETUP_TOKEN")
+        os.environ["JGA_OWNER_SETUP_TOKEN"] = "test-only-bootstrap-token"
         cls.mod = load_isolated_server()
+        cls._saved_verify = cls.mod.verify_stripe_payment
+        def fake_stripe_payment(payment_intent_id, expected_amount_cents, order_id):
+            if not isinstance(payment_intent_id, str) or not payment_intent_id.startswith("pi_"):
+                from jga import JGAError
+                raise JGAError("only a Stripe PaymentIntent ID (pi_) is accepted")
+            return {"id": payment_intent_id, "status": "succeeded",
+                    "currency": "usd", "amount_received": expected_amount_cents,
+                    "livemode": False, "metadata": {"order_id": order_id}}
+        cls.mod.verify_stripe_payment = fake_stripe_payment
         cls.srv = cls.mod.ThreadingHTTPServer(("127.0.0.1", 0), cls.mod.Handler)
         cls.port = cls.srv.server_address[1]
         cls.base = "http://127.0.0.1:%d" % cls.port
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-        _, r = call(cls.base, "/api/setup-owner", {"password": "owner-pass-123"})
+        _, r = call(cls.base, "/api/setup-owner", {
+            "password": "owner-pass-123",
+            "setup_token": os.environ["JGA_OWNER_SETUP_TOKEN"]})
         assert r.get("ok")
         _, r = call(cls.base, "/api/login-owner", {"password": "owner-pass-123"})
         cls.owner = r["token"]
@@ -150,6 +163,11 @@ class TestOutboxServer(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
+        cls.mod.verify_stripe_payment = cls._saved_verify
+        if cls._saved_token is None:
+            os.environ.pop("JGA_OWNER_SETUP_TOKEN", None)
+        else:
+            os.environ["JGA_OWNER_SETUP_TOKEN"] = cls._saved_token
         if cls._saved_key is None:
             os.environ.pop("STRIPE_SECRET_KEY", None)
         else:
@@ -251,9 +269,8 @@ class TestOutboxServer(unittest.TestCase):
         s, r = call(self.base, "/api/outbox/sync", {"items": [
             {"idempotency_key": new_idempotency_key(), "kind": "payment.record",
              "path": "/api/orders/%s/record-payment" % oid,
-             "body": {"order_id": oid, "stripe_object_id": "pi_test_offline1",
-                      "amount_cents": 12250, "kind": "deposit",
-                      "livemode": False}}]}, self.owner)
+             "body": {"order_id": oid, "stripe_object_id": "pi_testoffline1",
+                      "amount_cents": 12250, "kind": "deposit"}}]}, self.owner)
         self.assertEqual(s, 200, r)
         self.assertEqual(r["results"][0]["status"], "needs-review")
         s, mine = call(self.base, "/api/orders/" + oid, None, tok)
@@ -266,8 +283,8 @@ class TestOutboxServer(unittest.TestCase):
                     {"package_id": "logo", "brief": "Replay pay"}, tok)
         oid = o["order_id"]
         key = new_idempotency_key()
-        body = {"stripe_object_id": "pi_test_replay1", "amount_cents": 12250,
-                "kind": "deposit", "livemode": False}
+        body = {"stripe_object_id": "pi_testreplay1", "amount_cents": 12250,
+                "kind": "deposit"}
         s, p1 = call(self.base, "/api/orders/%s/record-payment" % oid, body,
                      self.owner, headers={"Idempotency-Key": key})
         self.assertEqual(s, 200, p1)

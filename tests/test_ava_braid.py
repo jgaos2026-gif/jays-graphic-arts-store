@@ -436,12 +436,16 @@ def call(base, path, body=None, token=None):
 class TestAvaServer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._saved_token = os.environ.get("JGA_OWNER_SETUP_TOKEN")
+        os.environ["JGA_OWNER_SETUP_TOKEN"] = "test-only-bootstrap-token"
         cls.mod = load_isolated_server()
         cls.srv = cls.mod.ThreadingHTTPServer(("127.0.0.1", 0), cls.mod.Handler)
         cls.port = cls.srv.server_address[1]
         cls.base = "http://127.0.0.1:%d" % cls.port
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
-        _, r = call(cls.base, "/api/setup-owner", {"password": "owner-pass-123"})
+        _, r = call(cls.base, "/api/setup-owner", {
+            "password": "owner-pass-123",
+            "setup_token": os.environ["JGA_OWNER_SETUP_TOKEN"]})
         assert r.get("ok"), r
         _, r = call(cls.base, "/api/login-owner", {"password": "owner-pass-123"})
         cls.owner = r["token"]
@@ -449,6 +453,10 @@ class TestAvaServer(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
+        if cls._saved_token is None:
+            os.environ.pop("JGA_OWNER_SETUP_TOKEN", None)
+        else:
+            os.environ["JGA_OWNER_SETUP_TOKEN"] = cls._saved_token
 
     def test_health_carries_braid_state_and_fingerprint(self):
         s, r = call(self.base, "/api/health")
