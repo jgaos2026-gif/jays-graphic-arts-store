@@ -51,6 +51,7 @@ function renderOwner() {
     <div id="owner-bct"><p>Loading proof-of-braid panel&hellip;</p></div>
     <div id="owner-rates"><p>Loading reference rates&hellip;</p></div>` : `
     <h3>First time? Set the owner password</h3>
+    <label>Owner bootstrap token (from JGA_OWNER_SETUP_TOKEN in Render)</label><input id="ow-setup-token" type="password">
     <label>Owner password (8+ characters)</label><input id="ow-setup" type="password">
     <button class="btn" onclick="ownerSetup()">Set owner password</button>
     <h3>Sign in as owner</h3>
@@ -60,7 +61,7 @@ function renderOwner() {
   if (ownerToken) { renderOwnerDash(); renderBctPanel(); renderRates(); }
 }
 async function ownerSetup() {
-  try { await api("/api/setup-owner", {password: $("#ow-setup").value}); $("#owner-msg").innerHTML = "<p>Owner set — now sign in.</p>"; }
+  try { await api("/api/setup-owner", {password: $("#ow-setup").value, setup_token: $("#ow-setup-token").value}); $("#owner-msg").innerHTML = "<p>Owner set — now sign in.</p>"; }
   catch (e) { $("#owner-msg").innerHTML = `<p style="color:#e06c5a">${e.message}</p>`; }
 }
 async function ownerSignin() {
@@ -77,23 +78,22 @@ function ownerLogout() {
 }
 
 function orderCard(o) {
-  const live = STRIPE_MODE === "live";
   return `<div class="pkg"><h3>${o.title}</h3>
     <p><span class="tag">${o.order_id}</span> <span class="state ${o.state}">${o.state}</span> &middot; proof: <b>${o.proof}</b> &middot; client ${o.client_id}</p>
     <p class="muted">${o.brief || ""}</p>
-    <p>Price ${money(o.price_cents)}${o.discount_code ? " (discount " + o.discount_code + ", was " + money(o.full_price_cents) + ")" : ""} &middot; deposit ${o.deposit_paid ? "paid" : "due"} &middot; balance ${o.balance_paid ? "paid" : "due"} &middot; paid in full: ${o.paid_in_full ? "yes" : "no"}</p>
+    <p>Price ${o.price_cents == null ? "awaiting owner quote" : money(o.price_cents)}${o.discount_code ? " (discount " + o.discount_code + ", was " + money(o.full_price_cents) + ")" : ""} &middot; deposit ${o.deposit_paid ? "paid" : "due"} &middot; balance ${o.balance_paid ? "paid" : "due"} &middot; paid in full: ${o.paid_in_full ? "yes" : "no"}</p>
     <p class="muted">Payments: ${o.payments.length ? o.payments.map((p) => p.kind + " " + money(p.amount_cents) + " (" + p.stripe_object_id + ", " + (p.stripe_mode || "?") + " mode)").join("; ") : "none recorded"}</p>
+    ${o.quote_pending ? `<div style="margin:8px 0"><label>Verified Vistaprint cost (dollars)</label><input id="vp-cost-${o.order_id}" type="number" step="0.01" min="0"><label>Delivery (dollars)</label><input id="vp-delivery-${o.order_id}" type="number" step="0.01" min="0"><button class="btn" onclick="setPrintQuote('${o.order_id}')">Set owner quote</button></div>` : ""}
     <button class="btn ghost" onclick="setState('${o.order_id}','IN_DESIGN')">Start design</button>
     <button class="btn ghost" onclick="setState('${o.order_id}','PROOF_SENT')">Send MOCK-DRAFT proof</button>
     <button class="btn ghost" onclick="setState('${o.order_id}','DELIVERED')">Deliver clean files</button>
     <button class="btn ghost" onclick="setState('${o.order_id}','CANCELLED')">Cancel</button>
-    <div style="margin-top:8px"><label>Record a CLEARED Stripe payment — Stripe object id (pi_ / cs_ / ch_ / in_)</label>
+    <div style="margin-top:8px"><label>Record a CLEARED Stripe payment — verified Stripe PaymentIntent ID (pi_ only; metadata order_id must match)</label>
     <input id="pay-id-${o.order_id}" placeholder="e.g. pi_...">
     <label>Amount (dollars)</label><input id="pay-amt-${o.order_id}" type="number" step="0.01" min="0">
     <label>Kind</label><select id="pay-kind-${o.order_id}"><option value="deposit">Deposit 35%</option><option value="balance">Balance 65%</option><option value="full">Full payment</option></select>
-    <label><input type="checkbox" id="pay-live-${o.order_id}" ${live ? "checked" : ""} style="width:auto"> This payment was made in LIVE mode (unchecked = test mode)</label>
     <button class="btn" onclick="recordPay('${o.order_id}')">Record cleared payment</button>
-    <p class="muted">Fail-closed: a live payment is refused while Stripe is in test mode, and vice versa. With Stripe unconfigured, recording is refused entirely.</p></div>
+    <p class="muted">The server retrieves the PaymentIntent from Stripe and verifies it (succeeded, USD, exact amount, bound to this order, mode matching the configured key) before anything is recorded. A PaymentIntent already recorded on any order is refused.</p></div>
     </div>`;
 }
 
@@ -113,18 +113,25 @@ async function renderOwnerDash() {
     }
   }
 }
+async function setPrintQuote(oid) {
+  const cost = Math.round(parseFloat(document.getElementById("vp-cost-" + oid).value || "0") * 100);
+  const delivery = Math.round(parseFloat(document.getElementById("vp-delivery-" + oid).value || "0") * 100);
+  try {
+    await api("/api/orders/" + oid + "/vistaprint-quote",
+      {vistaprint_cost_cents: cost, delivery_cents: delivery}, ownerToken);
+    renderOwnerDash();
+  } catch (e) { alert(e.message); }
+}
 async function setState(oid, state) {
   try { await JgaOutbox.sendOrQueue("order.state", "/api/orders/" + oid + "/state", {state}, ownerToken); renderOwnerDash(); renderBctPanel(); }
   catch (e) { alert(e.message); }
 }
 async function recordPay(oid) {
   const amt = Math.round(parseFloat(document.getElementById("pay-amt-" + oid).value || "0") * 100);
-  const live = document.getElementById("pay-live-" + oid).checked;
   try {
     await JgaOutbox.sendOrQueue("payment.record", "/api/orders/" + oid + "/record-payment", {
       stripe_object_id: document.getElementById("pay-id-" + oid).value,
-      amount_cents: amt, kind: document.getElementById("pay-kind-" + oid).value,
-      livemode: live}, ownerToken);
+      amount_cents: amt, kind: document.getElementById("pay-kind-" + oid).value}, ownerToken);
     renderOwnerDash();
   } catch (e) { alert(e.message); }
 }
