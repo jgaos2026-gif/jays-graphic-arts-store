@@ -18,8 +18,9 @@ Money rules, unchanged from the business:
 - Vistaprint print pricing: final = (Vistaprint cost x 1.20 +
   delivery at cost) x 1.05. Delivery is never marked up.
 - Stripe mode follows the environment (see jga.stripe_mode): live
-  when STRIPE_SECRET_KEY starts with sk_live_, test when it starts
-  with sk_test_, not_configured when unset. /api/health reports
+  when STRIPE_SECRET_KEY starts with sk_live_ or rk_live_, test
+  when it starts with sk_test_ or rk_test_, not_configured when
+  unset. /api/health reports
   the mode only — never any key value. Live payment links come
   from STRIPE_LIVE_LINKS (JSON); a live package with no live link
   reports "not_configured" for that link, never a test link.
@@ -74,6 +75,7 @@ import outbox as outbox_mod  # noqa: E402
 from ava_braid import AvaBraid, AVA_FINGERPRINT  # noqa: E402
 from ava_authority import (AvaAuthority, ALLOWED as AVA_ALLOWED,  # noqa: E402
                            REFUSED as AVA_REFUSED)  # noqa: E402
+from ava_sms import AvaSms, twilio_configured  # noqa: E402
 
 # Offline outbox (v1.2): replay cache keyed by (token, outbox kind, key).
 # Replaying a key returns the original result and applies nothing
@@ -100,9 +102,9 @@ def verify_stripe_payment(payment_intent_id, expected_amount_cents, order_id):
     if not isinstance(payment_intent_id, str) or not re.fullmatch(r"pi_[A-Za-z0-9]+", payment_intent_id):
         raise JGAError("only a Stripe PaymentIntent ID (pi_) is accepted")
     secret = os.environ.get("STRIPE_SECRET_KEY", "")
-    if secret.startswith("sk_live_"):
+    if secret.startswith(("sk_live_", "rk_live_")):
         expected_livemode = True
-    elif secret.startswith("sk_test_"):
+    elif secret.startswith(("sk_test_", "rk_test_")):
         expected_livemode = False
     else:
         raise JGAError("Stripe verification is unavailable; configure STRIPE_SECRET_KEY")
@@ -155,10 +157,40 @@ STORE_MODE = "supabase" if STORE.initialize() else "in-memory"
 # authorization: these endpoints are owner-only.
 BRAID = AvaBraid.from_env()
 BRAID.initialize()
+# AVA's texts to John (ava_sms.py): urgent problems text at once,
+# routine items ride one combined digest. Until John's Twilio
+# unblock (Cloudflare checkbox + paid upgrade), sends queue
+# gracefully — twilio_configured() is False and nothing crashes.
+SMS = AvaSms()
 AUTHORITY = AvaAuthority(
     braid=BRAID,
+    sms=SMS,
     appliers={"order.state": lambda tok, p: APP.set_order_state(
         tok, p["order_id"], p["state"])})
+
+
+def _parse_cents(value, name):
+    """Forgiving whole-cents parser for money fields: accepts an
+    int, or a string with whitespace / "$" / commas stripped
+    ("1,000", "$1,000"). A decimal is refused with a plain-words
+    error — this field is cents, $1 = 100 cents, so $50 is 5000,
+    never 50.00. Anything else is refused with what to type."""
+    if isinstance(value, bool):
+        raise JGAError("%s must be a whole number of cents "
+                       "($1 = 100 cents, so $50 is 5000)" % name)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if value != int(value):
+            raise JGAError("%s must be a whole number of cents "
+                           "($1 = 100 cents, so $50 is 5000)" % name)
+        return int(value)
+    text = str(value or "").strip().replace("$", "").replace(",", "").strip()
+    if not re.fullmatch(r"-?\d+", text or ""):
+        raise JGAError("%s must be a whole number of cents "
+                       "($1 = 100 cents, so $50 is 5000) — got %r"
+                       % (name, value))
+    return int(text)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -277,12 +309,23 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     base.update({"status": "failed",
                                  "error": "sign in again to send this: " + str(e)})
+                    AUTHORITY.report_problem(
+                        "outbox", kind,
+                        "An offline %s needs a fresh sign-in before it can "
+                        "be sent — it is still waiting in the queue"
+                        % (policy["label"],),
+                        detail=str(e))
                     results.append(base)
                     continue
             try:
                 result = self._apply_sync_item(tok, kind, item.get("body") or {})
             except Exception as e:
                 base.update({"status": "failed", "error": str(e)})
+                AUTHORITY.report_problem(
+                    "outbox", kind,
+                    "An offline %s could not be sent — it is still "
+                    "waiting in the queue" % (policy["label"],),
+                    detail=str(e))
                 results.append(base)
                 continue
             self._replay_put(kind, tok, key, result)
@@ -339,13 +382,31 @@ class Handler(BaseHTTPRequestHandler):
                                         "braid": BRAID.status(),
                                         "allowed": AVA_ALLOWED,
                                         "refused": AVA_REFUSED,
-                                        "decisions_recorded": len(AUTHORITY.decisions())})
+                                        "decisions_recorded": len(AUTHORITY.decisions()),
+                                        "problems_open": len(
+                                            [p for p in AUTHORITY.problems()
+                                             if p["status"] == "open"]),
+                                        "sms_pending": len(SMS.list_pending()),
+                                        "twilio_configured": twilio_configured()})
             if path == "/api/ava/decisions":
                 # Owner-only audit ledger: every AVA change request,
                 # applied / refused / failed / pending-human.
                 APP._require_owner(self._token())
                 return self._send(200, {"ok": True,
                                         "decisions": AUTHORITY.decisions()})
+            if path == "/api/owner/problems":
+                # Owner-only problems list: every problem AVA
+                # detected, when it happened, and its status — plus
+                # the texts to John (held for the digest, sent, or
+                # queued because Twilio is not configured yet).
+                # A non-owner gets the same refusal as any other
+                # owner-only route: nothing about problems leaks.
+                APP._require_owner(self._token())
+                return self._send(200, {"ok": True,
+                                        "problems": AUTHORITY.problems(),
+                                        "sms_pending": SMS.list_pending(),
+                                        "sms_notifications": AUTHORITY.notifications(),
+                                        "twilio_configured": twilio_configured()})
             if path == "/api/owner/bct":
                 return self._send(200, APP.bct_status(self._token()))
             if path == "/api/owner/bct/verify":
@@ -438,6 +499,44 @@ class Handler(BaseHTTPRequestHandler):
                 payload.setdefault("order_id", body.get("target"))
                 rec = AUTHORITY.request_change(
                     body.get("kind"), body.get("target"), payload, token=tok)
+                if rec.get("status") == "failed":
+                    # An AVA change that FAILED (not refused — refused
+                    # is governance working) blocks work: it is a
+                    # problem for the owner, listed + texted.
+                    AUTHORITY.report_problem(
+                        "action", body.get("kind") or "",
+                        "AVA could not carry out %r: %s"
+                        % (body.get("kind"), rec.get("reason") or ""),
+                        detail="target: %s" % (body.get("target") or "",))
+                return self._send(200, {"ok": True, "decision": rec})
+            if path == "/api/owner/digest/send":
+                # Owner-only: send the held routine texts to John as
+                # ONE combined text now. Nothing pending -> says so.
+                APP._require_owner(tok)
+                return self._send(200, {"ok": True, **SMS.send_digest()})
+            if path.startswith("/api/owner/problems/") and path.endswith("/resolve"):
+                # Owner-only: mark a problem fixed — ONLY on a
+                # verified check (verified=true + what was checked).
+                # Anything else is refused and the problem stays open.
+                APP._require_owner(tok)
+                pid = path.split("/")[4]
+                rec = AUTHORITY.resolve_problem(
+                    pid, bool(body.get("verified")),
+                    body.get("verification") or body.get("note"))
+                if rec["status"] in ("refused", "failed"):
+                    return self._send(400, {"error": rec["reason"],
+                                            "decision": rec})
+                return self._send(200, {"ok": True, "decision": rec})
+            if path.startswith("/api/owner/problems/") and path.endswith("/approve-message"):
+                # Owner-only: approve a customer message AVA queued
+                # about a problem. The app never sends it — the
+                # owner sends it through their own channel.
+                APP._require_owner(tok)
+                pid = path.split("/")[4]
+                rec = AUTHORITY.approve_customer_message(pid)
+                if rec["status"] == "failed":
+                    return self._send(400, {"error": rec["reason"],
+                                            "decision": rec})
                 return self._send(200, {"ok": True, "decision": rec})
             if path == "/api/setup-owner":
                 bootstrap = os.environ.get("JGA_OWNER_SETUP_TOKEN", "")
@@ -459,34 +558,49 @@ class Handler(BaseHTTPRequestHandler):
                 hit = self._replay_get("client.signup", tok, key)
                 if hit is not None:
                     return self._send(200, hit)
-                result = APP.create_client(body["name"], body["email"],
-                                           body["password"])
+                try:
+                    # Trim stray spaces; emails are case-insensitive.
+                    result = APP.create_client((body["name"] or "").strip(),
+                                               (body["email"] or "").strip(),
+                                               body["password"])
+                except JGAError as e:
+                    if "already exists" in str(e):
+                        raise JGAError(str(e) + " — sign in below instead "
+                                       "of creating a second account")
+                    raise
                 self._replay_put("client.signup", tok, key, result)
                 return self._send(200, result)
             if path == "/api/login-client":
-                token, cid = APP.login_client(body["email"], body["password"])
+                token, cid = APP.login_client((body["email"] or "").strip(), body["password"])
                 return self._send(200, {"token": token, "principal": cid})
             if path == "/api/vistaprint/quote":
                 return self._send(200, vistaprint_quote(
-                    int(body["vistaprint_cost_cents"]), int(body["delivery_cents"])))
+                    _parse_cents(body["vistaprint_cost_cents"], "Vistaprint cost"),
+                    _parse_cents(body["delivery_cents"], "delivery")))
             if path == "/api/orders":
                 key = self._idem_key()
                 hit = self._replay_get("order.create", tok, key)
                 if hit is not None:
                     return self._send(200, hit)
-                result = APP.create_order(
-                    tok, package_id=body.get("package_id"),
-                    service_id=body.get("service_id"),
-                    brief=body.get("brief", ""),
-                    print_product_id=body.get("print_product_id"),
-                    discount_code=body.get("discount_code"))
+                try:
+                    result = APP.create_order(
+                        tok, package_id=body.get("package_id"),
+                        service_id=body.get("service_id"),
+                        brief=body.get("brief", ""),
+                        print_product_id=body.get("print_product_id"),
+                        discount_code=(body.get("discount_code") or "").strip() or None)
+                except JGAError as e:
+                    if "unknown discount code" in str(e):
+                        raise JGAError(str(e) + " — check the code and try "
+                                       "again, or leave it blank for full price")
+                    raise
                 self._replay_put("order.create", tok, key, result)
                 return self._send(200, result)
             if path.startswith("/api/orders/") and path.endswith("/vistaprint-quote"):
                 oid = path.split("/")[3]
                 return self._send(200, APP.set_print_quote(
-                    tok, oid, int(body["vistaprint_cost_cents"]),
-                    int(body["delivery_cents"])))
+                    tok, oid, _parse_cents(body["vistaprint_cost_cents"], "Vistaprint cost"),
+                    _parse_cents(body["delivery_cents"], "delivery")))
             if path.startswith("/api/orders/") and path.endswith("/approve-proof"):
                 oid = path.split("/")[3]
                 return self._send(200, APP.approve_proof(tok, oid))
@@ -499,12 +613,23 @@ class Handler(BaseHTTPRequestHandler):
                 hit = self._replay_get("payment.record", tok, key)
                 if hit is not None:
                     return self._send(200, hit)
-                expected = APP.expected_payment_amount(tok, oid, body["kind"])
-                verified = verify_stripe_payment(body["stripe_object_id"], expected, oid)
-                result = APP.record_payment(
-                    tok, oid, body["stripe_object_id"],
-                    int(body["amount_cents"]), body["kind"],
-                    verified_payment=verified)
+                try:
+                    expected = APP.expected_payment_amount(tok, oid, body["kind"])
+                    verified = verify_stripe_payment(body["stripe_object_id"], expected, oid)
+                    result = APP.record_payment(
+                        tok, oid, body["stripe_object_id"],
+                        _parse_cents(body["amount_cents"], "amount"), body["kind"],
+                        verified_payment=verified)
+                except Exception as e:
+                    # A payment that cannot be recorded blocks the
+                    # order: it is a problem for the owner, listed
+                    # + texted — not just an error the clicker saw.
+                    AUTHORITY.report_problem(
+                        "payment", oid,
+                        "A payment for order %s could not be recorded — "
+                        "the order is still waiting on it" % (oid,),
+                        detail=str(e))
+                    raise
                 self._replay_put("payment.record", tok, key, result)
                 return self._send(200, result)
             return self._send(404, {"error": "unknown route"})

@@ -13,10 +13,11 @@ Real rules, unchanged from the business:
   delivery at cost) x 1.05, full breakdown shown. Delivery is never
   marked up.
 - Stripe mode follows the environment: STRIPE_SECRET_KEY starting
-  with sk_live_ means LIVE (real money — live payment links only,
-  never a test link), sk_test_ means TEST (the sandbox account's
-  links below), unset means NOT CONFIGURED (Stripe shown
-  unavailable, no payment links served, no payments recorded).
+  with sk_live_ or rk_live_ means LIVE (real money — live payment
+  links only, never a test link), sk_test_ or rk_test_ means TEST
+  (the sandbox account's links below), unset means NOT CONFIGURED
+  (Stripe shown unavailable, no payment links served, no payments
+  recorded). The Dashboard creates restricted keys (rk_) by default.
   Live payment links come from the STRIPE_LIVE_LINKS env var (JSON:
   {"quick": {"full": "...", "deposit": "...", "balance": "..."}, ...});
   a live package with no live link configured reports that link as
@@ -58,7 +59,7 @@ BUSINESS = {
     "display_name": "Jay's Graphic Arts",
     "city": "Peoria, Illinois",
     "phone": "(779) 396-6934",
-    "email": "johnarenz@jaysgraphicarts.com",
+    "email": "jgaos2026@gmail.com",
     "terms": "35% to start, balance before final clean files, "
              "proof approval before anything is final.",
 }
@@ -75,11 +76,14 @@ NOT_CONFIGURED = "not_configured"
 
 def stripe_mode():
     """Current Stripe mode from STRIPE_SECRET_KEY (call-time read, so
-    tests and a key change without restart both see the live value)."""
+    tests and a key change without restart both see the live value).
+    Accepts restricted keys too: the Dashboard creates rk_live_ /
+    rk_test_ by default, and they are real API keys for the same
+    account and mode."""
     key = os.environ.get("STRIPE_SECRET_KEY") or ""
-    if key.startswith("sk_live_"):
+    if key.startswith(("sk_live_", "rk_live_")):
         return "live"
-    if key.startswith("sk_test_"):
+    if key.startswith(("sk_test_", "rk_test_")):
         return "test"
     return NOT_CONFIGURED
 
