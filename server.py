@@ -12,9 +12,12 @@ Every mutating call needs a Bearer <redacted> Clients can act only for
 themselves; the owner can act for any order.
 
 Money rules, unchanged from the business:
-- 35% to start, balance before final clean files, proof approval
-  before anything is final. Clean files release ONLY after final
-  payment is cleared AND the client approves the proof.
+- Project packages: 35% to start, balance before final clean files.
+  Monthly packages: first month half off, then the regular monthly
+  price — the first-month charge is paid in full to start, no
+  balance. Proof approval before anything is final. Clean files
+  release ONLY after final payment is cleared AND the client
+  approves the proof.
 - Vistaprint print pricing: final = (Vistaprint cost x 1.20 +
   delivery at cost) x 1.05. Delivery is never marked up.
 - Stripe mode follows the environment (see jga.stripe_mode): live
@@ -179,7 +182,11 @@ def _ava_chat_facts():
     offerings = []
     for p in cat["packages"]:
         if p.get("billing") == "monthly":
-            price = "$%d/month" % (p["price_cents"] // 100)
+            fm = p.get("first_month_cents")
+            if fm is None:
+                fm = p["price_cents"] // 2
+            price = "$%d/month, $%.2f first month (half off)" % (
+                p["price_cents"] // 100, fm / 100.0)
         else:
             price = "from $%d" % (p["price_cents"] // 100)
         offerings.append("%s — %s. %s"
@@ -188,6 +195,20 @@ def _ava_chat_facts():
     discounts = ", ".join(
         "%s %d%% off (code %s)" % (names.get(t, t), d["pct"], d["code"])
         for t, d in cat["artist_discounts"].items())
+    # First-month half-off facts are built from the catalog at call
+    # time, never hardcoded prices, so they can never drift from
+    # what the storefront shows.
+    def _dollars(cents):
+        return "$%.2f" % (cents / 100.0) if cents % 100 else "$%d" % (cents // 100)
+    monthly = [p for p in cat["packages"] if p.get("billing") == "monthly"]
+    first_month_bits = "; ".join(
+        "%s %s first month, then %s/month"
+        % (p["name"],
+           _dollars(p.get("first_month_cents")
+                    if p.get("first_month_cents") is not None
+                    else p["price_cents"] // 2),
+           _dollars(p["price_cents"]))
+        for p in monthly)
     return {
         "app": "Jay's Graphic Arts",
         "contact": "Email %s or call %s (%s)."
@@ -198,9 +219,11 @@ def _ava_chat_facts():
         "offerings_title": "packages",
         "offerings": offerings,
         "flow": ("Pick a package below, send your brief (upload a file "
-                 "or write a prompt), pay the 35% deposit through "
-                 "Stripe, approve the marked proof, then pay the "
-                 "balance. Clean files are yours only after final "
+                 "or write a prompt), pay to start through Stripe — "
+                 "project packages pay the 35% deposit, monthly "
+                 "packages pay the first month half off — approve the "
+                 "marked proof, then pay the balance (project packages "
+                 "only). Clean files are yours only after final "
                  "payment and proof approval. How it works: "
                  "Discover → Direction → Design → Revise → Deliver."),
         "own_order": ("To check your own order, sign in on the My "
@@ -214,16 +237,19 @@ def _ava_chat_facts():
                   "stated plainly. What you can check today is the "
                   "ledger, the test suite, and the live Stripe "
                   "checkout."),
-        "trial": ("There's no free trial here — this is the design "
-                  "store. The 7-day free trial is for Talent Agent "
-                  "Plus (talent-agent-plus.onrender.com), one time per "
-                  "email, ever."),
+        "first_month": ("First month half off on monthly packages: %s. "
+                        "Project packages keep the 35%% deposit to start, "
+                        "with the balance before final clean files. No "
+                        "first month free — the first month is half off."
+                        % first_month_bits),
         "discounts": ("Artists on a paid Talent Agent Plus plan get "
                       "design discounts: %s. Use the code when you "
                       "order." % discounts),
-        "pay": ("Pay through the Stripe links on the order page — 35% "
-                "deposit to start, the 65% balance before final clean "
-                "files. " + cat["stripe"]["notice"]),
+        "pay": ("Pay through the Stripe links on the order page — "
+                "project packages: 35% deposit to start, the 65% "
+                "balance before final clean files; monthly packages: "
+                "first month half off, then the regular monthly price. "
+                + cat["stripe"]["notice"]),
         "extra": ("Print pricing is honest: %s. Delivery is charged "
                   "at Vistaprint's actual shipping cost and is never "
                   "marked up. Example: $50.00 cost + $8.00 delivery "

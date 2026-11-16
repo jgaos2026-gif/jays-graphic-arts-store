@@ -46,11 +46,12 @@ Honest boundary — what genuinely cannot work offline
   never sees an action that was never synced. A packaged phone app
   must move tokens AND the queue to platform secure storage.
 
-Standing rules preserved: 35% deposit, balance before final clean
-files, clean files only after final payment + proof approval, artist
-tier discounts (Starter 30% / Pro 40% / Full Label 50%), 7-day trial
-one time per email ever is a Talent Agent Plus rule (this store has
-no trial product), hidden owner route unchanged, owner's-room
+Standing rules preserved: project packages 35% deposit, balance
+before final clean files; monthly packages first month half off,
+then the regular monthly price (no free first month anywhere),
+clean files only after final payment + proof approval, artist
+tier discounts (Starter 30% / Pro 40% / Full Label 50%),
+hidden owner route unchanged, owner's-room
 secrecy (no owner data on the public side — the outbox list never
 shows another client's actions).
 """

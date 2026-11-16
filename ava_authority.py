@@ -28,8 +28,6 @@ recorded as a Decision Record, the action never runs):
   * deliver — release clean files / deliverables. Clean files
     release only after final payment + proof approval, by a human.
   * cancel — cancel an order. Destructive; human only.
-  * trial — claim a trial. Trial policy is one time per email ever,
-    owner-gated.
   * code — edit code, files, or service config at runtime. Recorded
     and routed to John/Rumi.
   * room — anything touching the owner's room. Refused, always.
@@ -101,7 +99,6 @@ REFUSED = {
     "deliver": "Releasing clean files / deliverables stays at the human approval gate.",
     "order.deliver": "Clean files release only after final payment + proof approval, by a human.",
     "order.cancel": "Cancelling an order is destructive — human only.",
-    "trial.claim": "Trial claims are owner-gated, one time per email ever.",
     "code.change": "AVA does not edit code, files, or service config at runtime — routed to John/Rumi.",
     "file.change": "AVA does not edit code, files, or service config at runtime — routed to John/Rumi.",
     "config.change": "AVA does not edit code, files, or service config at runtime — routed to John/Rumi.",

@@ -6,9 +6,10 @@ Real rules, unchanged from the business:
 - Packages: Quick Creative Help from $75, Logo Launch from $350,
   Business Brand from $750, Brand & Social Launch from $1,250,
   Social Design from $299/month, Design Subscription $499/month.
-- Terms: 35% to start, balance before final clean files, proof
-  approval before anything is final, clean files only after final
-  payment + proof approval.
+- Terms: project packages 35% to start, balance before final clean
+  files; monthly packages first month half off, then the regular
+  monthly price, no balance. Proof approval before anything is
+  final, clean files only after final payment + proof approval.
 - Vistaprint print pricing: final = (Vistaprint cost x 1.20 +
   delivery at cost) x 1.05, full breakdown shown. Delivery is never
   marked up.
@@ -60,8 +61,10 @@ BUSINESS = {
     "city": "Peoria, Illinois",
     "phone": "(779) 381-3167",
     "email": "jgaos2026@gmail.com",
-    "terms": "35% to start, balance before final clean files, "
-             "proof approval before anything is final.",
+    "terms": "Project packages: 35% to start, balance before final "
+             "clean files. Monthly packages: first month half off, "
+             "then the regular monthly price. Proof approval before "
+             "anything is final.",
 }
 
 # -- Stripe mode + live links (env-driven, read at call time) ---------
@@ -146,14 +149,24 @@ def resolved_package_links(pkg):
     Live mode: the live links from STRIPE_LIVE_LINKS; any slot with
     no live link configured returns the literal marker
     "not_configured" — a test link is NEVER served in live mode.
+    Monthly packages have no Stripe price yet, but their deposit
+    slot is the first-month charge: in live mode it resolves to the
+    live link when one is configured, else "not_configured" — never
+    a test link (no test link exists for monthly packages).
     Not configured: every slot is "not_configured" (Stripe shown
-    unavailable). Packages with no Stripe price at all keep None."""
+    unavailable). Packages with no Stripe price at all keep None,
+    except the monthly deposit slot in live mode (see above)."""
     mode = stripe_mode()
     result = {}
     for kind, field in (("full", "full_link"), ("deposit", "deposit_link"),
                         ("balance", "balance_link")):
         if pkg.get(field) is None and pkg.get("price_id") is None:
-            result[kind] = None
+            if (pkg.get("billing") == "monthly" and kind == "deposit"
+                    and mode == "live"):
+                result[kind] = _live_links_from_env().get(
+                    pkg["id"], {}).get(kind, NOT_CONFIGURED)
+            else:
+                result[kind] = None
             continue
         if mode == "test":
             result[kind] = pkg.get(field)
@@ -174,8 +187,10 @@ def package_with_resolved_links(pkg):
 
 # Artist tier discounts (Talent Agent Plus tiers -> JGA orders).
 # Discount applies to the package price; the 35% deposit is then 35%
-# of the discounted price. Codes are entered by the client at order
-# time; the code used is recorded on the order.
+# of the discounted price. For a monthly package the discount
+# applies to the regular monthly price first, and the first month is
+# half of the discounted price. Codes are entered by the client at
+# order time; the code used is recorded on the order.
 TIER_DISCOUNTS = {
     "starter": {"pct": 30, "code": "ARTIST30"},
     "pro": {"pct": 40, "code": "ARTIST40"},
@@ -235,6 +250,7 @@ PACKAGES = [
      "deposit_link": "https://buy.stripe.com/test_6oU9AV8dh36c5H586SdAk0q",
      "balance_link": "https://buy.stripe.com/test_fZucN7bpt4ag4D10EqdAk0g"},
     {"id": "social", "name": "Social Design", "price_cents": 29900,
+     "first_month_cents": 14950,
      "billing": "monthly", "revisions": None,
      "blurb": "Social design every month: posts, stories, and campaign "
               "graphics, done for you.",
@@ -244,7 +260,8 @@ PACKAGES = [
      "stripe_note": "No Stripe price yet — order in-app; the owner bills "
                     "this subscription from the Stripe Dashboard."},
     {"id": "design-subscription", "name": "Design Subscription",
-     "price_cents": 49900, "billing": "monthly", "revisions": None,
+     "price_cents": 49900, "first_month_cents": 24950,
+     "billing": "monthly", "revisions": None,
      "blurb": "Ongoing design subscription: a standing design service for "
               "your business, month to month.",
      "price_id": None, "product_id": None,
@@ -341,6 +358,17 @@ def _money(cents):
 def deposit_cents(price_cents):
     """35% of the price, rounded half-up to the cent."""
     return (price_cents * 35 + 50) // 100
+
+
+def first_month_cents(pkg):
+    """First-month price of a monthly package: half the regular
+    monthly price, rounded half-up to the cent. The package dicts
+    carry the same value as "first_month_cents" for the catalog;
+    this helper computes it from any (possibly discounted) monthly
+    price at order time. Not a deposit — it is the first month's
+    charge, paid in full to start."""
+    price = pkg["price_cents"] if isinstance(pkg, dict) else pkg
+    return (price + 1) // 2
 
 
 def vistaprint_quote(vistaprint_cost_cents, delivery_cents):
@@ -542,15 +570,32 @@ class JGAStore:
                 raise JGAError("unknown package")
             # Monthly packages ARE ordered in-app (see the module
             # docstring, the package stripe_note, and the storefront):
-            # 35% of the monthly price to start, balance before final
-            # clean files, and the owner bills the recurring
-            # subscription from the Stripe Dashboard.
-            price = pkg["price_cents"]
-            if order["discount_pct"]:
-                order["full_price_cents"] = price
-                price = price * (100 - order["discount_pct"]) // 100
-            order.update({"kind": "package", "package_id": pkg["id"],
-                          "title": pkg["name"], "price_cents": price})
+            # first month half off, paid in full to start — that
+            # first-month charge IS the deposit, and the balance is
+            # 0. The owner bills the recurring subscription from the
+            # Stripe Dashboard. A discount code applies to the regular
+            # monthly price first; the first month is half of the
+            # discounted price, and full_price_cents records the
+            # pre-discount regular monthly price.
+            if pkg.get("billing") == "monthly":
+                regular = pkg["price_cents"]
+                if order["discount_pct"]:
+                    regular = (regular * (100 - order["discount_pct"])
+                               // 100)
+                order.update({"kind": "package", "package_id": pkg["id"],
+                              "title": pkg["name"], "billing": "monthly",
+                              "price_cents": first_month_cents(regular)})
+                # full_price_cents is the pre-discount regular monthly
+                # price, with or without a discount code.
+                order["full_price_cents"] = pkg["price_cents"]
+            else:
+                price = pkg["price_cents"]
+                if order["discount_pct"]:
+                    order["full_price_cents"] = price
+                    price = price * (100 - order["discount_pct"]) // 100
+                order.update({"kind": "package", "package_id": pkg["id"],
+                              "title": pkg["name"], "billing": "one-time",
+                              "price_cents": price})
         elif print_product_id:
             prod = next((p for p in PRINT_PRODUCTS if p["id"] == print_product_id), None)
             if prod is None:
@@ -592,8 +637,15 @@ class JGAStore:
         else:
             raise JGAError("pick a package, a service, or a print product")
         if order.get("price_cents") is not None:
-            order["deposit_cents"] = deposit_cents(order["price_cents"])
-            order["balance_cents"] = order["price_cents"] - order["deposit_cents"]
+            if order.get("billing") == "monthly":
+                # First month half off, paid in full to start: the
+                # deposit IS the first-month charge, balance is 0.
+                order["deposit_cents"] = order["price_cents"]
+                order["balance_cents"] = 0
+            else:
+                order["deposit_cents"] = deposit_cents(order["price_cents"])
+                order["balance_cents"] = (order["price_cents"]
+                                          - order["deposit_cents"])
         oid = "order-%04d" % self._next_order
         self._next_order += 1
         order["order_id"] = oid
@@ -850,5 +902,9 @@ class JGAStore:
             order["deposit_paid"] = True
         if kind in ("balance", "full"):
             order["balance_paid"] = True
-        order["paid_in_full"] = order["deposit_paid"] and order["balance_paid"]
+        # A zero balance is already settled: a monthly order's
+        # first-month (deposit) payment pays it in full. Project
+        # orders still need the balance recorded before this is True.
+        order["paid_in_full"] = order["deposit_paid"] and (
+            order["balance_paid"] or order["balance_cents"] == 0)
         return self._order_view(order)

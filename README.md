@@ -107,7 +107,9 @@ public side.
 
 Packages: Quick Creative Help $75, Logo Launch $350, Business Brand $750,
 Brand & Social Launch $1,250, Social Design $299/mo, Design Subscription
-$499/mo. Terms: 35% to start, balance before final clean files.
+$499/mo. Terms: project packages 35% to start, balance before final clean
+files; monthly packages first month half off ($149.50 Social Design,
+$249.50 Design Subscription), then the regular monthly price.
 
 Vistaprint print pricing: final = (Vistaprint cost × 1.20 + delivery at
 cost) × 1.05, full breakdown shown on every print order. Delivery is
@@ -117,9 +119,10 @@ $60.00 + $8.00 = $68.00 × 1.05 = $71.40.
 Artist tier discounts (Talent Agent Plus tiers, by code at order time):
 Starter 30% off (ARTIST30), Pro 40% off (ARTIST40), Full Label 50% off
 (ARTIST50). The discount applies to package/service prices; the 35%
-deposit is then 35% of the discounted price. The 7-day free trial, one
-time per email ever, is a Talent Agent Plus tier rule — this store has
-no trial product. 11VT rates (V1 15%, V2 7.5%, V3 3.5%, V4 5%, V5 2%,
+deposit is then 35% of the discounted price. For monthly packages the
+discount applies to the regular monthly price first, then the first
+month is half of the discounted price. No free first month anywhere —
+the first month is half off instead. 11VT rates (V1 15%, V2 7.5%, V3 3.5%, V4 5%, V5 2%,
 V6 15%, V7 12%, V8 20%, V9 10%, V10 8%, V11 2%) are the owner's
 reference rates; this store's own ledger uses the Brick 1 10-bucket
 allocation, not 11VT.
@@ -166,7 +169,7 @@ mirrored to the shared chain as a GOVERNANCE entry when reachable.
 **What AVA may NEVER do — coded refusals, the refusal itself
 recorded:** move money, record a payment, change any price/tier/
 discount, sign anything, release clean files / deliverables, cancel
-an order, claim a trial, edit code/files/config at runtime, or touch
+an order, edit code/files/config at runtime, or touch
 the owner's room. "When you can't" means AVA is the fallback
 operator when Rumi is unavailable or lacks the access — NOT a
 bypass around John's approval.
@@ -177,7 +180,7 @@ bypass around John's approval.
 ~/workspace/venv-pytest/bin/pytest -q
 ```
 
-217 tests, all passing (Nov 16, 2026). Covers: health + public catalog,
+235 tests, all passing (Nov 16, 2026). Covers: health + public catalog,
 the real Stripe links verbatim, the Vistaprint $50/$8 = $71.40 example,
 the full order journey (order → design → proof → approve → deposit →
 balance → deliver), negatives (unauthenticated order refused, second
