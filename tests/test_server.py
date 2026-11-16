@@ -91,7 +91,7 @@ class TestJGA(unittest.TestCase):
         self.assertEqual(s, 200)
         self.assertEqual(len(cat["packages"]), 6)
         self.assertTrue(len(cat["services"]) >= 11)
-        self.assertEqual(cat["business"]["phone"], "(779) 396-6934")
+        self.assertEqual(cat["business"]["phone"], "(779) 381-3167")
         # Stripe links are the real test-mode links, verbatim
         s, links = call(self.base, "/api/stripe/links")
         pkgs = {p["id"]: p for p in links["packages"]}
