@@ -69,13 +69,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from jga import (JGAStore, JGAError, vistaprint_quote, VERSION,  # noqa: E402
-                 stripe_mode, stripe_status, ELEVEN_VT_RATES, TIER_DISCOUNTS)  # noqa: E402
+                 stripe_mode, stripe_status, ELEVEN_VT_RATES, TIER_DISCOUNTS,
+                 BUSINESS)  # noqa: E402
 from supabase_store import SupabaseStore, SupabaseError  # noqa: E402
 import outbox as outbox_mod  # noqa: E402
 from ava_braid import AvaBraid, AVA_FINGERPRINT  # noqa: E402
 from ava_authority import (AvaAuthority, ALLOWED as AVA_ALLOWED,  # noqa: E402
                            REFUSED as AVA_REFUSED)  # noqa: E402
 from ava_sms import AvaSms, twilio_configured  # noqa: E402
+from ava_chat import AvaChat  # noqa: E402
 
 # Offline outbox (v1.2): replay cache keyed by (token, outbox kind, key).
 # Replaying a key returns the original result and applies nothing
@@ -167,6 +169,75 @@ AUTHORITY = AvaAuthority(
     sms=SMS,
     appliers={"order.state": lambda tok, p: APP.set_order_state(
         tok, p["order_id"], p["state"])})
+
+
+def _ava_chat_facts():
+    """Public facts for AVA chat — built from the app's own catalog
+    at call time, never hardcoded prices, so the answers can never
+    drift from what the storefront shows."""
+    cat = APP.public_catalog()
+    offerings = []
+    for p in cat["packages"]:
+        if p.get("billing") == "monthly":
+            price = "$%d/month" % (p["price_cents"] // 100)
+        else:
+            price = "from $%d" % (p["price_cents"] // 100)
+        offerings.append("%s — %s. %s"
+                         % (p["name"], price, p.get("blurb") or ""))
+    names = {"starter": "Starter", "pro": "Pro", "full-label": "Full Label"}
+    discounts = ", ".join(
+        "%s %d%% off (code %s)" % (names.get(t, t), d["pct"], d["code"])
+        for t, d in cat["artist_discounts"].items())
+    return {
+        "app": "Jay's Graphic Arts",
+        "contact": "Email %s or call %s (%s)."
+                   % (BUSINESS["email"], BUSINESS["phone"],
+                      BUSINESS["city"]),
+        "owner": ("Jay's Graphic Arts LLC, run by John Arenz in "
+                  "Peoria, Illinois."),
+        "offerings_title": "packages",
+        "offerings": offerings,
+        "flow": ("Pick a package below, send your brief (upload a file "
+                 "or write a prompt), pay the 35% deposit through "
+                 "Stripe, approve the marked proof, then pay the "
+                 "balance. Clean files are yours only after final "
+                 "payment and proof approval. How it works: "
+                 "Discover → Direction → Design → Revise → Deliver."),
+        "own_order": ("To check your own order, sign in on the My "
+                      "Orders tab above — orders are private to your "
+                      "account. If something looks wrong, Email %s or "
+                      "call %s." % (BUSINESS["email"], BUSINESS["phone"])),
+        "proof": ("Every order is sealed into a hash-chained evidence "
+                  "ledger — the owner can replay it to prove nothing "
+                  "was changed. The braid idea behind it (braided "
+                  "computational topology) is not proven yet — that is "
+                  "stated plainly. What you can check today is the "
+                  "ledger, the test suite, and the live Stripe "
+                  "checkout."),
+        "trial": ("There's no free trial here — this is the design "
+                  "store. The 7-day free trial is for Talent Agent "
+                  "Plus (talent-agent-plus.onrender.com), one time per "
+                  "email, ever."),
+        "discounts": ("Artists on a paid Talent Agent Plus plan get "
+                      "design discounts: %s. Use the code when you "
+                      "order." % discounts),
+        "pay": ("Pay through the Stripe links on the order page — 35% "
+                "deposit to start, the 65% balance before final clean "
+                "files. " + cat["stripe"]["notice"]),
+        "extra": ("Print pricing is honest: %s. Delivery is charged "
+                  "at Vistaprint's actual shipping cost and is never "
+                  "marked up. Example: $50.00 cost + $8.00 delivery "
+                  "→ $71.40." % cat["vistaprint"]["formula"]),
+        "extra_keywords": ("print", "vistaprint", "flyer"),
+    }
+
+
+def _ava_chat_answer(message):
+    """POST /api/ava/chat — public, no sign-in. AVA answers from the
+    public facts; action demands are refused + recorded as Decision
+    Records by the authority. Raises ValueError for an empty or
+    overlong message (the handler turns it into a 400)."""
+    return AvaChat(AUTHORITY, BRAID, _ava_chat_facts()).answer(message)
 
 
 def _parse_cents(value, name):
@@ -509,6 +580,15 @@ class Handler(BaseHTTPRequestHandler):
                         % (body.get("kind"), rec.get("reason") or ""),
                         detail="target: %s" % (body.get("target") or "",))
                 return self._send(200, {"ok": True, "decision": rec})
+            if path == "/api/ava/chat":
+                # Public: no sign-in. AVA answers questions from the
+                # public catalog; action demands are refused + recorded
+                # as Decision Records. Never leaks owner-only data.
+                try:
+                    return self._send(200, _ava_chat_answer(
+                        body.get("message")))
+                except ValueError as e:
+                    return self._send(400, {"error": str(e)})
             if path == "/api/owner/digest/send":
                 # Owner-only: send the held routine texts to John as
                 # ONE combined text now. Nothing pending -> says so.

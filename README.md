@@ -131,9 +131,8 @@ the owner with the order number. Real file upload/storage is still
 to be decided (see Limits).
 
 Privacy: a signed-in client sees only their own orders. The owner sees
-all orders. Signed-out visitors see only the public catalog. Nothing
-about any owner's room is shown to non-owners — there is no owner's
-room in this store at all.
+all orders. Signed-out visitors see only the public catalog. There is no owner's
+room in this store.
 
 ## AVA universal braid (v1.2) — shared memory + governed changes
 
@@ -178,7 +177,7 @@ bypass around John's approval.
 ~/workspace/venv-pytest/bin/pytest -q
 ```
 
-169 tests, all passing (Nov 16, 2026). Covers: health + public catalog,
+217 tests, all passing (Nov 16, 2026). Covers: health + public catalog,
 the real Stripe links verbatim, the Vistaprint $50/$8 = $71.40 example,
 the full order journey (order → design → proof → approve → deposit →
 balance → deliver), negatives (unauthenticated order refused, second

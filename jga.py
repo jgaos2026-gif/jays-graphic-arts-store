@@ -58,7 +58,7 @@ BUSINESS = {
     "name": "Jay's Graphic Arts LLC",
     "display_name": "Jay's Graphic Arts",
     "city": "Peoria, Illinois",
-    "phone": "(779) 396-6934",
+    "phone": "(779) 381-3167",
     "email": "jgaos2026@gmail.com",
     "terms": "35% to start, balance before final clean files, "
              "proof approval before anything is final.",
@@ -540,9 +540,11 @@ class JGAStore:
             pkg = next((p for p in PACKAGES if p["id"] == package_id), None)
             if pkg is None:
                 raise JGAError("unknown package")
-            if pkg["billing"] == "monthly":
-                raise JGAError("subscriptions are ordered in-app and billed "
-                               "by the owner from the Stripe Dashboard")
+            # Monthly packages ARE ordered in-app (see the module
+            # docstring, the package stripe_note, and the storefront):
+            # 35% of the monthly price to start, balance before final
+            # clean files, and the owner bills the recurring
+            # subscription from the Stripe Dashboard.
             price = pkg["price_cents"]
             if order["discount_pct"]:
                 order["full_price_cents"] = price
@@ -566,8 +568,22 @@ class JGAStore:
                 raise JGAError("unknown service")
             price = svc.get("from_cents")
             if price is None:
-                raise JGAError("this service is quoted up front — write your "
-                               "brief and the owner will quote it")
+                # No price to order against: a bare service order
+                # cannot be priced, so say what to do instead.
+                # Print services go through the Print product flow
+                # (owner sets the Vistaprint quote); custom creative
+                # has no order path — the owner quotes it directly.
+                if svc.get("print"):
+                    raise JGAError(
+                        "this service is printed by Vistaprint and priced "
+                        "from the Vistaprint quote — choose it under "
+                        "'Print product' in the order form and place the "
+                        "order; the owner will send your price before "
+                        "work starts")
+                raise JGAError(
+                    "custom creative is quoted up front — call "
+                    "(779) 381-3167 or email jgaos2026@gmail.com with "
+                    "your brief and the owner will quote it")
             if order["discount_pct"]:
                 order["full_price_cents"] = price
                 price = price * (100 - order["discount_pct"]) // 100
