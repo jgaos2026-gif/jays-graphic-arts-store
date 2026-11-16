@@ -18,7 +18,7 @@ What is asserted here — and what is NOT:
   unreachable -> pending; fake chain verifying -> connected.
 - Authority: the allow-list applies once and records a Decision
   Record; every refused kind (money, prices, signing, releases,
-  cancel, trial, code, room, unknown) is refused, the applier is
+  cancel, code, room, unknown) is refused, the applier is
   never called, and the refusal itself is recorded; content.fix
   queues as pending-human; a non-ava actor is refused.
 - Server endpoints: /api/health carries the braid state +

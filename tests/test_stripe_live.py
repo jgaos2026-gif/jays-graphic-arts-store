@@ -417,6 +417,119 @@ class DiscountTests(EnvCase):
                           "V10": 8, "V11": 2})
 
 
+class MonthlyFirstMonthTests(EnvCase):
+    """Monthly packages: first month half off (John, 2026-11-16) —
+    replaces the 35% first-month deposit. The first-month charge IS
+    the deposit, paid in full to start; the balance is 0. Project
+    packages keep the 35% deposit (see DiscountTests)."""
+
+    def _store(self):
+        self.set_env(secret=FAKE_TEST_KEY)
+        store = JGAStore()
+        store.create_owner("owner-password")
+        owner = store.login_owner("owner-password")
+        store.create_client("T", "t@example.com", "client-password")
+        client, _ = store.login_client("t@example.com", "client-password")
+        return store, owner, client
+
+    def test_social_first_month_is_half_off(self):
+        store, _o, client = self._store()
+        order = store.create_order(client, package_id="social")
+        self.assertEqual(order["billing"], "monthly")
+        self.assertEqual(order["full_price_cents"], 29900)
+        self.assertEqual(order["price_cents"], 14950)
+        self.assertEqual(order["deposit_cents"], 14950)
+        self.assertEqual(order["balance_cents"], 0)
+
+    def test_design_subscription_first_month_is_half_off(self):
+        store, _o, client = self._store()
+        order = store.create_order(client,
+                                   package_id="design-subscription")
+        self.assertEqual(order["billing"], "monthly")
+        self.assertEqual(order["full_price_cents"], 49900)
+        self.assertEqual(order["price_cents"], 24950)
+        self.assertEqual(order["deposit_cents"], 24950)
+        self.assertEqual(order["balance_cents"], 0)
+
+    def test_monthly_discount_applies_to_regular_price_first(self):
+        store, _o, client = self._store()
+        # ARTIST40: regular $299 -> $179.40, first month half of that.
+        order = store.create_order(client, package_id="social",
+                                   discount_code="ARTIST40")
+        self.assertEqual(order["full_price_cents"], 29900)
+        self.assertEqual(order["price_cents"], 8970)
+        self.assertEqual(order["deposit_cents"], 8970)
+        self.assertEqual(order["balance_cents"], 0)
+        # ARTIST50: regular $499 -> $249.50, first month $124.75.
+        order = store.create_order(client,
+                                   package_id="design-subscription",
+                                   discount_code="ARTIST50")
+        self.assertEqual(order["full_price_cents"], 49900)
+        self.assertEqual(order["price_cents"], 12475)
+        self.assertEqual(order["deposit_cents"], 12475)
+        self.assertEqual(order["balance_cents"], 0)
+
+    def test_monthly_expected_amounts_and_deposit_settles_in_full(self):
+        store, owner, client = self._store()
+        order = store.create_order(client, package_id="social")
+        oid = order["order_id"]
+        self.assertEqual(store.expected_payment_amount(owner, oid, "deposit"),
+                         14950)
+        self.assertEqual(store.expected_payment_amount(owner, oid, "balance"),
+                         0)
+        self.assertEqual(store.expected_payment_amount(owner, oid, "full"),
+                         14950)
+        verified = {"id": "pi_testfirstmonth", "status": "succeeded",
+                    "currency": "usd", "livemode": False,
+                    "metadata": {"order_id": oid},
+                    "amount_received": 14950}
+        out = store.record_payment(owner, oid, "pi_testfirstmonth", 14950,
+                                   "deposit", verified_payment=verified)
+        self.assertTrue(out["deposit_paid"])
+        # Balance is 0, so the first-month payment settles the order.
+        self.assertTrue(out["paid_in_full"])
+        # Project control: Logo keeps 35% / 65% / full.
+        porder = store.create_order(client, package_id="logo")
+        poid = porder["order_id"]
+        self.assertEqual(store.expected_payment_amount(owner, poid, "deposit"),
+                         12250)
+        self.assertEqual(store.expected_payment_amount(owner, poid, "balance"),
+                         22750)
+        self.assertEqual(store.expected_payment_amount(owner, poid, "full"),
+                         35000)
+
+    def test_catalog_carries_first_month_cents(self):
+        self.set_env(secret=FAKE_TEST_KEY)
+        pkgs = {p["id"]: p for p in JGAStore().public_catalog()["packages"]}
+        self.assertEqual(pkgs["social"]["first_month_cents"], 14950)
+        self.assertEqual(pkgs["design-subscription"]["first_month_cents"],
+                         24950)
+        self.assertEqual(pkgs["social"]["price_cents"], 29900)
+        self.assertEqual(pkgs["design-subscription"]["price_cents"], 49900)
+
+    def test_monthly_deposit_link_is_not_configured_in_live_mode(self):
+        # No live link configured for social: the first-month
+        # (deposit) link resolves to "not_configured" — never a test
+        # link. The full/balance slots stay None (no Stripe price).
+        self.set_env(secret=FAKE_LIVE_KEY,
+                     live_links=json.dumps(LIVE_LINKS))
+        pkgs = {p["id"]: p for p in JGAStore().stripe_links()["packages"]}
+        self.assertEqual(pkgs["social"]["deposit_link"], "not_configured")
+        self.assertIsNone(pkgs["social"]["full_link"])
+        self.assertIsNone(pkgs["social"]["balance_link"])
+        blob = json.dumps(JGAStore().public_catalog())
+        self.assertNotIn("/test_", blob)
+        # With a live link configured for the monthly deposit, it is
+        # served as the first-month charge.
+        self.set_env(secret=FAKE_LIVE_KEY,
+                     live_links=json.dumps({
+                         "social": {"deposit":
+                                    "https://buy.stripe.com/live_social_dep"}}))
+        pkgs = {p["id"]: p for p in JGAStore().stripe_links()["packages"]}
+        self.assertEqual(pkgs["social"]["deposit_link"],
+                         "https://buy.stripe.com/live_social_dep")
+
+
 class BctStatusTests(EnvCase):
     def test_fresh_order_has_no_chain_yet(self):
         store, owner, _c, order = _store_with_order()

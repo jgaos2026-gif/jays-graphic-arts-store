@@ -231,5 +231,108 @@ class TestJGA(unittest.TestCase):
         self.assertEqual(o["vistaprint"]["total_cents"], 7140)
 
 
+    def test_monthly_order_first_month_half_off(self):
+        # John's rule (2026-11-16): monthly packages are first month
+        # half off, paid in full to start — no 35% deposit, no balance.
+        b = self.base
+        s, _ = call(b, "/api/clients", {"name": "Monthly Mia",
+                                        "email": "mia@example.com",
+                                        "password": "mia-pass-123"})
+        self.assertEqual(s, 200)
+        s, l1 = call(b, "/api/login-client", {"email": "mia@example.com",
+                                              "password": "mia-pass-123"})
+        atok = l1["token"]
+        s, o = call(b, "/api/orders", {"package_id": "social",
+                                       "brief": "Social posts"},
+                    atok)
+        self.assertEqual(s, 200, o)
+        self.assertEqual(o["billing"], "monthly")
+        self.assertEqual(o["full_price_cents"], 29900)
+        self.assertEqual(o["price_cents"], 14950)
+        self.assertEqual(o["deposit_cents"], 14950)
+        self.assertEqual(o["balance_cents"], 0)
+        # Design Subscription with a discount: discount applies to the
+        # regular $499 first, then the first month is half of that.
+        s, o = call(b, "/api/orders",
+                    {"package_id": "design-subscription",
+                     "brief": "Ongoing design", "discount_code": "ARTIST30"},
+                    atok)
+        self.assertEqual(s, 200, o)
+        self.assertEqual(o["full_price_cents"], 49900)
+        self.assertEqual(o["price_cents"], 17465)  # half of $349.30
+        self.assertEqual(o["deposit_cents"], 17465)
+        self.assertEqual(o["balance_cents"], 0)
+        # The catalog carries the first-month price for the frontend.
+        s, cat = call(b, "/api/public")
+        pkgs = {p["id"]: p for p in cat["packages"]}
+        self.assertEqual(pkgs["social"]["first_month_cents"], 14950)
+        self.assertEqual(pkgs["design-subscription"]["first_month_cents"],
+                         24950)
+
+    def test_chat_facts_carry_first_month_not_trial(self):
+        # The facts contract for AVA chat: a "first_month" fact with
+        # the half-off prices, no "trial" fact at all, and no trial
+        # wording anywhere in the facts.
+        facts = server_module._ava_chat_facts()
+        self.assertIn("first_month", facts)
+        self.assertNotIn("trial", facts)
+        self.assertIn("Social Design", facts["first_month"])
+        self.assertIn("$149.50", facts["first_month"])
+        self.assertIn("$299", facts["first_month"])
+        self.assertIn("$249.50", facts["first_month"])
+        self.assertIn("$499", facts["first_month"])
+        self.assertIn("35%", facts["first_month"])
+        self.assertNotIn("trial", json.dumps(facts).lower())
+        # End to end through the public chat endpoint: a question
+        # about a free trial is answered with the first-month offer.
+        s, r = call(self.base, "/api/ava/chat",
+                    {"message": "is there a free trial?"})
+        self.assertEqual(s, 200, r)
+        self.assertIn("$149.50", r["reply"])
+
+    def test_no_trial_word_in_jga_owned_files(self):
+        # John's rule (2026-11-16): no free trial anywhere. The word
+        # must not appear in any JGA-owned app/frontend file.
+        # ava_chat.py is excluded: the parent owns it (it answers
+        # trial questions from the first_month fact) — its mentions
+        # are the parent's to clear. tests/ are excluded: test names
+        # asserting the trial is gone may name it.
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        skip_dirs = {"__pycache__", ".pytest_cache", "spine", "tests",
+                     ".git"}
+        skip_files = {"ava_chat.py"}
+        hits = []
+        for root, dirs, files in os.walk(here):
+            dirs[:] = [d for d in dirs if d not in skip_dirs]
+            for name in files:
+                if name in skip_files or name.endswith(".pyc"):
+                    continue
+                path = os.path.join(root, name)
+                try:
+                    with open(path, encoding="utf-8",
+                              errors="ignore") as f:
+                        text = f.read()
+                except OSError:
+                    continue
+                if "trial" in text.lower() or "7-day" in text:
+                    hits.append(os.path.relpath(path, here))
+        self.assertEqual(hits, [])
+
+    def test_owner_pay_kind_labels_branch_on_billing(self):
+        # Monthly orders have no 35% deposit and no balance: the
+        # owner records the first month (or full payment). Project
+        # orders keep Deposit 35% / Balance 65%.
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, "frontend", "owner.js"),
+                  encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('o.billing === "monthly"', text)
+        self.assertIn('<option value="deposit">First month</option>'
+                      '<option value="full">Full payment</option>', text)
+        self.assertIn('<option value="deposit">Deposit 35%</option>'
+                      '<option value="balance">Balance 65%</option>',
+                      text)
+
+
 if __name__ == "__main__":
     unittest.main()
