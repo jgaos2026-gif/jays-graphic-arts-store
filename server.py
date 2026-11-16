@@ -8,7 +8,7 @@ frontend in frontend/. Open http://127.0.0.1:8080/ after starting it.
 
 Auth: owner setup once (8+ character password), then owner/client
 login with passwords (PBKDF2 hashes, session tokens, 24h TTL).
-Every mutating call needs a Bearer <redacted> Clients can act only for
+Every mutating call needs a Bearer token. Clients can act only for
 themselves; the owner can act for any order.
 
 Money rules, unchanged from the business:
