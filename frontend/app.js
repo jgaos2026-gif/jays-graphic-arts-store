@@ -78,9 +78,14 @@ async function refreshStripeNotice() {
 
 function payButtons(p) {
   const tag = STRIPE_MODE === "test" ? " (test)" : "";
+  // A "not_configured" slot contributes no button; the notice below
+  // is emitted ONCE per package, however many slots are unconfigured
+  // (a project package has three — full / deposit / balance).
+  let unconfigured = false;
   const link = (url, label) => {
     if (url === "not_configured") {
-      return `<p class="muted">Payment link not set up yet — place your order and the owner will send a payment link.</p>`;
+      unconfigured = true;
+      return "";
     }
     if (!url) return "";
     return `<a class="btn" href="${url}" target="_blank" rel="noopener">${label}${tag}</a>`;
@@ -94,7 +99,8 @@ function payButtons(p) {
     : "Pay 35% deposit — Stripe";
   return link(p.full_link, "Pay in full — Stripe")
        + link(p.deposit_link, depositLabel)
-       + link(p.balance_link, "Pay 65% balance — Stripe");
+       + link(p.balance_link, "Pay 65% balance — Stripe")
+       + (unconfigured ? `<p class="muted">Payment link not set up yet — place your order and the owner will send a payment link.</p>` : "");
 }
 
 async function renderStore() {
