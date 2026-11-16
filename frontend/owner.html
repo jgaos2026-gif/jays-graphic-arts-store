@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jay's Graphic Arts — Owner console</title>
+<meta name="robots" content="noindex, nofollow">
+<link rel="stylesheet" href="/frontend/style.css">
+<link rel="icon" href="/frontend/icon.svg" type="image/svg+xml">
+</head>
+<body>
+<header>
+  <h1>JAY'S GRAPHIC ARTS <span>OWNER CONSOLE &middot; PEORIA, ILLINOIS</span></h1>
+</header>
+<main>
+  <div id="offline-banner" class="offline hidden">You are offline — showing the last saved owner data. Order changes are saved on this phone and send when you are back online; payments are never recorded offline.</div>
+  <div id="outbox-panel"></div>
+  <div class="notice" id="stripe-notice"><b>Stripe:</b> checking payment status&hellip;</div>
+  <div id="view-owner"></div>
+</main>
+<footer>
+  Owner console — this page is not linked from the public store. Keep this address private; the owner password still gates everything here.
+</footer>
+<script src="/frontend/outbox.js"></script>
+<script src="/frontend/owner.js"></script>
+<script>
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", function () {
+    navigator.serviceWorker.register("/frontend/sw.js").catch(function () {});
+  });
+}
+function setOfflineBanner() {
+  document.getElementById("offline-banner").classList.toggle("hidden", navigator.onLine);
+}
+window.addEventListener("online", setOfflineBanner);
+window.addEventListener("offline", setOfflineBanner);
+setOfflineBanner();
+</script>
+</body>
+</html>

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jay's Graphic Arts — Design that gives a business a face</title>
-<meta name="description" content="Jay's Graphic Arts LLC, Peoria, Illinois. Brand identity, promotion, social and digital design, print and business essentials. 35% to start, proof approval before anything is final.">
+<meta name="description" content="Jay's Graphic Arts LLC, Peoria, Illinois. Brand identity, promotion, social and digital design, print and business essentials. Packages $75–$1,250, social from $299/month. 35% to start, proof approval before anything is final.">
 <link rel="manifest" href="/frontend/manifest.json">
 <link rel="stylesheet" href="/frontend/style.css">
 <link rel="icon" href="/frontend/icon.svg" type="image/svg+xml">
@@ -16,20 +16,52 @@
     <button data-view="store" class="active">Store</button>
     <button data-view="orders">My Orders</button>
     <button data-view="account">Sign In</button>
-    <button data-view="owner">Owner</button>
   </nav>
 </header>
 <main>
-  <div class="notice"><b>Stripe is in TEST MODE.</b> No real money moves until the owner finishes verification in the Stripe Dashboard. <b>In-memory v1:</b> restarting the server clears all orders and sessions, and the free Render instance sleeps after inactivity.</div>
+  <div id="offline-banner" class="offline hidden">You are offline — showing the saved storefront. Orders are saved on this phone and send when you are back online; payments never complete offline.</div>
+  <div id="outbox-panel"></div>
+  <div class="notice" id="stripe-notice"><b>Stripe:</b> checking payment status&hellip;</div>
+  <section class="hero">
+    <p class="hero-kicker">Jay's Graphic Arts LLC &middot; Peoria, Illinois</p>
+    <h2>Design that gives a business a face, a voice, and something worth remembering.</h2>
+    <p class="hero-pitch">Logos, brands, flyers, posters, business cards, social graphics — made for small businesses that want to look like they mean it. You describe it, we design it, you approve the proof before anything is final. Clean files are yours outright.</p>
+    <p class="hero-prices">Packages <b>$75 &ndash; $1,250</b> &middot; Social design from <b>$299/month</b> &middot; 35% deposit to start</p>
+    <p>
+      <button class="btn" onclick="show('account');document.getElementById('view-account').scrollIntoView()">Create your account</button>
+      <button class="btn ghost" onclick="document.getElementById('packages').scrollIntoView()">See packages</button>
+    </p>
+    <p class="muted">How it works: Discover &rarr; Direction &rarr; Design &rarr; Revise &rarr; Deliver. Proof approval before anything is final, clean files only after final payment + approval.</p>
+  </section>
+  <section class="card">
+    <h2>Why Jay's?</h2>
+    <p><b>You own your files outright.</b> No subscriptions holding your logo hostage, no watermark on the final work.</p>
+    <p><b>You approve the proof first.</b> We send a MOCK-DRAFT proof. Nothing is final until you say so — and clean files release only after final payment is cleared and you approve the proof.</p>
+    <p><b>Honest print pricing.</b> Vistaprint print at cost + 20%, delivery at Vistaprint's actual shipping cost (never marked up), + 5% final. Every line shown before you pay.</p>
+    <p><b>Real people, local.</b> Peoria, Illinois. Call <a href="tel:+17793966934">(779) 396-6934</a> or email <a href="mailto:johnarenz@jaysgraphicarts.com">johnarenz@jaysgraphicarts.com</a>.</p>
+  </section>
   <div id="view-store"></div>
   <div id="view-orders" class="hidden"></div>
   <div id="view-account" class="hidden"></div>
-  <div id="view-owner" class="hidden"></div>
 </main>
 <footer>
   Jay's Graphic Arts LLC &middot; Peoria, Illinois &middot; (779) 396-6934 &middot; johnarenz@jaysgraphicarts.com<br>
   Design that gives a business a face, a voice, and something worth remembering. Terms: 35% to start, balance before final clean files, proof approval before anything is final. Client owns files outright.
 </footer>
+<script src="/frontend/outbox.js"></script>
 <script src="/frontend/app.js"></script>
+<script>
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", function () {
+    navigator.serviceWorker.register("/frontend/sw.js").catch(function () {});
+  });
+}
+function setOfflineBanner() {
+  document.getElementById("offline-banner").classList.toggle("hidden", navigator.onLine);
+}
+window.addEventListener("online", setOfflineBanner);
+window.addEventListener("offline", setOfflineBanner);
+setOfflineBanner();
+</script>
 </body>
 </html>
