@@ -88,8 +88,12 @@ function payButtons(p) {
   if (!p.full_link && !p.deposit_link && !p.balance_link) {
     return `<p class="muted">${p.stripe_note || "Order in-app; the owner bills this from the Stripe Dashboard."}</p>`;
   }
+  const firstMonth = p.first_month_cents != null ? p.first_month_cents : Math.round(p.price_cents / 2);
+  const depositLabel = p.billing === "monthly"
+    ? "Pay first month " + money(firstMonth) + " — Stripe"
+    : "Pay 35% deposit — Stripe";
   return link(p.full_link, "Pay in full — Stripe")
-       + link(p.deposit_link, "Pay 35% deposit — Stripe")
+       + link(p.deposit_link, depositLabel)
        + link(p.balance_link, "Pay 65% balance — Stripe");
 }
 
@@ -124,7 +128,7 @@ async function renderStore() {
   h += `<div class="card"><h2>How ordering works</h2>
     <p><b>1. Pick a package or service</b> — or just tell us what you need in your own words.</p>
     <p><b>2. Brief us by prompt or upload</b> — type a description, or attach a file (a sketch, a photo, an old logo) and add a few words.</p>
-    <p><b>3. Pay the 35% deposit to start.</b> Balance before final clean files.</p>
+    <p><b>3. Pay to start</b> — project packages 35% deposit, monthly packages first month half off. Balance before final clean files (project packages only).</p>
     <p><b>4. We design, then send a MOCK-DRAFT proof.</b> Nothing is final until you approve it.</p>
     <p><b>5. Approve the proof + pay the balance, and the clean files are yours</b> — outright, no watermark, no strings.</p>
     <p class="muted">Terms: ${CATALOG.terms}</p></div>`;
@@ -133,7 +137,9 @@ async function renderStore() {
   CATALOG.packages.forEach((p) => {
     h += `<div class="pkg"><h3>${p.name}</h3><div class="price">${money(p.price_cents)}${p.billing === "monthly" ? " / month" : ""}</div>
       <p class="muted">${p.blurb}${p.revisions ? " " + p.revisions + " revision rounds." : ""}</p>
-      <p class="muted">Deposit 35%: <b>${money(Math.round(p.price_cents * 0.35))}</b> to start &middot; balance ${money(p.price_cents - Math.round(p.price_cents * 0.35))} before final clean files.</p>`;
+      ${p.billing === "monthly"
+        ? `<p class="muted">First month <b>${money(p.first_month_cents != null ? p.first_month_cents : Math.round(p.price_cents / 2))}</b> (half off), then ${money(p.price_cents)}/month. No balance — the owner bills the subscription from the Stripe Dashboard.</p>`
+        : `<p class="muted">Deposit 35%: <b>${money(Math.round(p.price_cents * 0.35))}</b> to start &middot; balance ${money(p.price_cents - Math.round(p.price_cents * 0.35))} before final clean files.</p>`}`;
     h += payButtons(p);
     h += `<button class="btn ghost" onclick="orderPackage('${p.id}')">Order this package</button></div>`;
   });
@@ -229,7 +235,9 @@ async function placeOrder() {
     const o = await JgaOutbox.sendOrQueue("order.create", "/api/orders", body, clientToken);
     const pricing = o.quote_pending
       ? "Your order is in. The owner will verify the supplier quote and send your price before work starts."
-      : `${money(o.price_cents)}${o.discount_code ? " (discount " + o.discount_code + " applied)" : ""}. Deposit 35%: ${money(o.deposit_cents)} to start.`;
+      : o.billing === "monthly"
+        ? `First month ${money(o.price_cents)} (half off), then ${money(o.full_price_cents)}/month${o.discount_code ? " (discount " + o.discount_code + " applied)" : ""}. First month ${money(o.deposit_cents)} to start — no balance.`
+        : `${money(o.price_cents)}${o.discount_code ? " (discount " + o.discount_code + " applied)" : ""}. Deposit 35%: ${money(o.deposit_cents)} to start.`;
     $("#ord-result").innerHTML = `<p>Order <b>${o.order_id}</b> placed — ${o.title}. ${pricing} We will send you a MOCK-DRAFT proof, and clean files release only after approval and cleared final payment.</p>`;
   } catch (e) {
     // Queued offline: the message says PENDING, never "placed".
@@ -271,6 +279,18 @@ function clientLogout() {
   clientToken = ""; localStorage.removeItem("jga_client_token"); renderAccount();
 }
 
+/* One order's price line. Monthly orders show the first-month
+   half-off price and the regular monthly price, with no balance
+   line (balance is 0); project orders show price / 35% deposit /
+   balance, unchanged. */
+function orderPricingLine(o) {
+  if (o.price_cents == null) return `Price awaiting owner quote`;
+  if (o.billing === "monthly") {
+    return `First month ${money(o.price_cents)} (half off), then ${money(o.full_price_cents)}/month${o.discount_code ? " (discount " + o.discount_code + " applied)" : ""} &middot; first month ${o.deposit_cents == null ? "—" : money(o.deposit_cents)} ${o.deposit_paid ? "(paid)" : "(due)"}`;
+  }
+  return `Price ${money(o.price_cents)}${o.discount_code ? " (discount " + o.discount_code + " applied)" : ""} &middot; deposit ${o.deposit_cents == null ? "—" : money(o.deposit_cents)} ${o.deposit_paid ? "(paid)" : "(due)"} &middot; balance ${o.balance_cents == null ? "—" : money(o.balance_cents)} ${o.balance_paid ? "(paid)" : "(due)"}`;
+}
+
 async function renderOrders() {
   const el = $("#view-orders");
   if (!clientToken) { el.innerHTML = `<div class="card"><p>Sign in as a client first (Account tab) to see your orders. You only ever see your own orders.</p></div>`; return; }
@@ -281,7 +301,7 @@ async function renderOrders() {
       <div class="pkg"><h3>${o.title}</h3>
       <p><span class="tag">${o.order_id}</span> <span class="state ${o.state}">${o.state}</span> &middot; proof: <b>${o.proof === "sent" ? "MOCK-DRAFT proof waiting for your approval" : o.proof}</b></p>
       <p class="muted">${o.brief || ""}</p>
-      <p>Price ${o.price_cents == null ? "awaiting owner quote" : money(o.price_cents)}${o.discount_code ? " (discount " + o.discount_code + " applied)" : ""} &middot; deposit ${o.deposit_cents == null ? "—" : money(o.deposit_cents)} ${o.deposit_paid ? "(paid)" : "(due)"} &middot; balance ${o.balance_cents == null ? "—" : money(o.balance_cents)} ${o.balance_paid ? "(paid)" : "(due)"}</p>
+      <p>${orderPricingLine(o)}</p>
       ${o.vistaprint ? `<p class="muted">Vistaprint cost ${money(o.vistaprint.vistaprint_cost_cents)} +20% = ${money(o.vistaprint.product_cents)}, delivery ${money(o.vistaprint.delivery_cents)}, +5% = ${money(o.vistaprint.final_markup_cents)}, total ${money(o.vistaprint.total_cents)}</p>` : ""}
       ${o.proof === "sent" ? `<button class="btn" onclick="approveProof('${o.order_id}')">Approve this MOCK-DRAFT proof</button>` : ""}
       ${o.clean_files_released ? `<p><b>Clean files released — thank you!</b></p>` : ""}

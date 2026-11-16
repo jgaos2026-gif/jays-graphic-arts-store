@@ -99,7 +99,7 @@ function orderCard(o) {
     <div style="margin-top:8px"><label>Record a CLEARED Stripe payment — verified Stripe PaymentIntent ID (pi_ only; metadata order_id must match)</label>
     <input id="pay-id-${o.order_id}" placeholder="e.g. pi_...">
     <label>Amount (dollars)</label><input id="pay-amt-${o.order_id}" type="number" step="0.01" min="0">
-    <label>Kind</label><select id="pay-kind-${o.order_id}"><option value="deposit">Deposit 35%</option><option value="balance">Balance 65%</option><option value="full">Full payment</option></select>
+    <label>Kind</label><select id="pay-kind-${o.order_id}">${o.billing === "monthly" ? `<option value="deposit">First month</option><option value="full">Full payment</option>` : `<option value="deposit">Deposit 35%</option><option value="balance">Balance 65%</option><option value="full">Full payment</option>`}</select>
     <button class="btn" onclick="recordPay('${o.order_id}')">Record cleared payment</button>
     <p class="muted">The server retrieves the PaymentIntent from Stripe and verifies it (succeeded, USD, exact amount, bound to this order, mode matching the configured key) before anything is recorded. A PaymentIntent already recorded on any order is refused.</p></div>
     </div>`;
@@ -262,7 +262,7 @@ async function renderRates() {
     Object.keys(data.tier_discounts).forEach((t) => {
       h += `<tr><td>${t}</td><td>${data.tier_discounts[t].pct}% off</td><td>${data.tier_discounts[t].code}</td></tr>`;
     });
-    h += `</table><p class="muted">7-day free trial, one time per email ever, is a Talent Agent Plus tier rule — this store has no trial product, so nothing to enforce here.</p></div>`;
+    h += `</table><p class="muted">Monthly packages: first month half off, then the regular monthly price — no free first month. Project packages: 35% deposit to start, balance before final clean files.</p></div>`;
     el.innerHTML = h;
   } catch (e) {
     el.innerHTML = `<div class="card"><h2>11VT records — reference rates</h2><p style="color:#e06c5a">${e.message}</p></div>`;
