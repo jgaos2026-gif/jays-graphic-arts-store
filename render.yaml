@@ -14,3 +14,20 @@ services:
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
+      # Stripe — set in the Render dashboard, never in this file.
+      # STRIPE_SECRET_KEY (sk_live_... for live, sk_test_... for test)
+      # drives the app's mode; unset = Stripe shown unavailable.
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_PUBLISHABLE_KEY
+        sync: false
+      # Live payment links, ONE JSON object: package id -> full /
+      # deposit / balance live buy.stripe.com links, e.g.
+      # {"quick": {"full": "https://buy.stripe.com/live...",
+      #            "deposit": "https://buy.stripe.com/live...",
+      #            "balance": "https://buy.stripe.com/live..."}, ...}
+      # Create each link in the Stripe Dashboard (live mode) first.
+      # A package with no live link here shows "not_configured" for
+      # that link in live mode — a test link is never served instead.
+      - key: STRIPE_LIVE_LINKS
+        sync: false
