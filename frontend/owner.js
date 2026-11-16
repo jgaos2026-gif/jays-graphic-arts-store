@@ -11,6 +11,13 @@
    after reconnect (see outbox.js). */
 const $ = (s) => document.querySelector(s);
 const money = (c) => "$" + (c / 100).toFixed(2);
+/* Dollar amounts: accept "$1,000.50", "1,000.50" and "50". */
+function dollarsToCents(raw, label){
+  const t = String(raw == null ? "" : raw).trim().replace(/\$/g, "").replace(/,/g, "").trim();
+  if(!/^\d+(\.\d{1,2})?$/.test(t)) throw new Error((label || "Amount") + " must be a dollar amount, like 50.00.");
+  return Math.round(parseFloat(t) * 100);
+}
+function esc(s){ return String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
 let ownerToken = localStorage.getItem("jga_owner_token") || "";
 let STRIPE_MODE = "not_configured";
 
@@ -47,6 +54,7 @@ function renderOwner() {
   const el = $("#view-owner");
   el.innerHTML = `<div class="card"><h2>Owner</h2>
     ${ownerToken ? `<p>Signed in as owner. <button class="btn ghost" onclick="ownerLogout()">Sign out</button></p>
+    <div id="owner-problems"><p>Loading problems&hellip;</p></div>
     <div id="owner-dash"><p>Loading&hellip;</p></div>
     <div id="owner-bct"><p>Loading proof-of-braid panel&hellip;</p></div>
     <div id="owner-rates"><p>Loading reference rates&hellip;</p></div>` : `
@@ -58,7 +66,7 @@ function renderOwner() {
     <label>Owner password</label><input id="ow-pass" type="password">
     <button class="btn" onclick="ownerSignin()">Sign in</button>
     <div id="owner-msg"></div>`}`;
-  if (ownerToken) { renderOwnerDash(); renderBctPanel(); renderRates(); }
+  if (ownerToken) { renderProblems(); renderOwnerDash(); renderBctPanel(); renderRates(); }
 }
 async function ownerSetup() {
   try { await api("/api/setup-owner", {password: $("#ow-setup").value, setup_token: $("#ow-setup-token").value}); $("#owner-msg").innerHTML = "<p>Owner set — now sign in.</p>"; }
@@ -97,6 +105,68 @@ function orderCard(o) {
     </div>`;
 }
 
+/* Problems — things AVA spotted. Owner only. Each problem shows
+   what happened, when, and its status; a problem is only marked
+   fixed after a check confirms it — the resolve call needs
+   verified=true and a note saying what was checked. */
+async function renderProblems() {
+  const el = $("#owner-problems");
+  if (!el) return;
+  try {
+    const d = await api("/api/owner/problems", undefined, ownerToken);
+    let h = `<div class="card"><h2>Problems — things AVA spotted</h2>
+      <p class="muted">Anything that blocks a customer or an order — a payment that did not record, a queued item that would not send. Each problem is recorded as an AVA Decision Record. A problem is only marked fixed after a check confirms it is fixed — never on an attempt. Blocking problems text John at once; the rest wait in one combined text you can send below.</p>`;
+    if (!d.twilio_configured) h += `<p class="muted"><b>Texts to John are queued, not sent:</b> Twilio is not set up yet (John's step — the Cloudflare checkbox on the Twilio signup plus a paid upgrade). Problems below are still recorded; the texts will send once Twilio is unblocked.</p>`;
+    if (d.sms_pending && d.sms_pending.length) {
+      h += `<h3>Held texts to John (${d.sms_pending.length} — one combined text)</h3><ul>`;
+      d.sms_pending.forEach((p) => { h += `<li>[${esc(p.kind)}] ${esc(p.message)} (held ${esc(p.queued_at || "")})</li>`; });
+      h += `</ul><button class="btn" onclick="sendDigest()">Send me the held texts now</button>`;
+    }
+    if (d.sms_notifications && d.sms_notifications.length) {
+      h += `<h3>Recent texts to John</h3><ul>`;
+      d.sms_notifications.slice(-10).forEach((n) => { h += `<li>${esc(n.at || "")} [${esc(n.kind)}] ${esc(n.message)} — <b>${esc(n.status)}</b>${n.reason ? " (" + esc(n.reason) + ")" : ""}</li>`; });
+      h += `</ul>`;
+    }
+    if (!d.problems.length) h += `<p>No problems recorded. When AVA spots something that blocks a customer or an order, it appears here.</p>`;
+    d.problems.forEach((p) => {
+      h += `<div class="pkg"><h3>${esc(p.category)} — ${esc(p.summary)}</h3>
+        <p class="muted">Reported ${esc(p.reported_at)}${p.occurrences > 1 ? " · seen " + p.occurrences + " times, last " + esc(p.last_seen_at) : ""} · target: ${esc(p.target)}</p>
+        ${p.detail ? `<p>${esc(p.detail)}</p>` : ""}
+        <p>Status: <b>${esc(p.status)}</b>${p.status === "resolved" ? " — verified " + esc(p.verified_at || "") + ": " + esc(p.verification || "") : ""} · Text to John: <b>${esc(p.sms_status || "—")}</b>${p.sms_reason ? " (" + esc(p.sms_reason) + ")" : ""}</p>
+        ${p.customer_message ? `<p>Message to customer (${esc(p.customer_message_status)}): ${esc(p.customer_message)}</p>` : ""}
+        ${p.status === "open" ? `<label>What did you check? (required — a problem is only marked fixed after a check confirms it)</label><input id="verify-${esc(p.problem_id)}" placeholder="e.g. Checked Stripe Dashboard: payment succeeded, recorded it"><label><input type="checkbox" id="verified-${esc(p.problem_id)}" style="width:auto"> I checked, and it is fixed</label><button class="btn" onclick="resolveProblem('${esc(p.problem_id)}')">Mark fixed (verified only)</button>` : ""}
+        ${p.customer_message_status === "queued" ? `<button class="btn ghost" onclick="approveMessage('${esc(p.problem_id)}')">Approve customer message (you send it yourself — the app never sends customer messages)</button>` : ""}
+        </div>`;
+    });
+    h += `</div>`;
+    el.innerHTML = h;
+  } catch (e) {
+    el.innerHTML = `<div class="card"><h2>Problems — things AVA spotted</h2><p style="color:#e06c5a">${esc(e.message)}</p></div>`;
+  }
+}
+async function resolveProblem(pid) {
+  const note = document.getElementById("verify-" + pid).value;
+  const checked = document.getElementById("verified-" + pid).checked;
+  try {
+    await api("/api/owner/problems/" + encodeURIComponent(pid) + "/resolve", {verified: checked, verification: note}, ownerToken);
+    renderProblems();
+  } catch (e) { alert("Not fixed: " + e.message + " — the problem stays open until a check confirms it."); }
+}
+async function approveMessage(pid) {
+  try {
+    await api("/api/owner/problems/" + encodeURIComponent(pid) + "/approve-message", {}, ownerToken);
+    alert("Customer message approved — send it yourself through your own channel; the app never sends customer messages.");
+    renderProblems();
+  } catch (e) { alert(e.message); }
+}
+async function sendDigest() {
+  try {
+    const j = await api("/api/owner/digest/send", {}, ownerToken);
+    alert(j.status === "sent" ? ("Sent one combined text to John (" + j.items + " items).") : (j.status === "nothing-pending" ? "Nothing held to send." : "Texts still queued: " + (j.reason || "") + " — Twilio is not set up yet (John's step)."));
+    renderProblems();
+  } catch (e) { alert(e.message); }
+}
+
 async function renderOwnerDash() {
   const el = $("#owner-dash");
   try {
@@ -114,8 +184,11 @@ async function renderOwnerDash() {
   }
 }
 async function setPrintQuote(oid) {
-  const cost = Math.round(parseFloat(document.getElementById("vp-cost-" + oid).value || "0") * 100);
-  const delivery = Math.round(parseFloat(document.getElementById("vp-delivery-" + oid).value || "0") * 100);
+  let cost, delivery;
+  try {
+    cost = dollarsToCents(document.getElementById("vp-cost-" + oid).value, "Vistaprint cost");
+    delivery = dollarsToCents(document.getElementById("vp-delivery-" + oid).value, "Delivery");
+  } catch (e) { alert(e.message); return; }
   try {
     await api("/api/orders/" + oid + "/vistaprint-quote",
       {vistaprint_cost_cents: cost, delivery_cents: delivery}, ownerToken);
@@ -127,12 +200,15 @@ async function setState(oid, state) {
   catch (e) { alert(e.message); }
 }
 async function recordPay(oid) {
-  const amt = Math.round(parseFloat(document.getElementById("pay-amt-" + oid).value || "0") * 100);
+  let amt;
+  try {
+    amt = dollarsToCents(document.getElementById("pay-amt-" + oid).value, "Amount");
+  } catch (e) { alert(e.message); return; }
   try {
     await JgaOutbox.sendOrQueue("payment.record", "/api/orders/" + oid + "/record-payment", {
-      stripe_object_id: document.getElementById("pay-id-" + oid).value,
+      stripe_object_id: document.getElementById("pay-id-" + oid).value.trim(),
       amount_cents: amt, kind: document.getElementById("pay-kind-" + oid).value}, ownerToken);
-    renderOwnerDash();
+    renderOwnerDash(); renderProblems();
   } catch (e) { alert(e.message); }
 }
 
@@ -148,8 +224,8 @@ async function renderBctPanel() {
     } catch (e) {
       verdict = `<p class="muted">BCT verdict unavailable (${e.message}) — the per-order table below still stands on its own.</p>`;
     }
-    let h = `<div class="card"><h2>Proof of braid (BCT)</h2>${verdict}
-      <p class="muted">Every order state change is hash-chained and certified. Verified means the recorded chain head equals the hash of the order's current state. An order with no chain yet has had no state change since it was placed — its first transition certifies it.</p>`;
+    let h = `<div class="card"><h2>Proof of braid — checks every order change was recorded in order (BCT)</h2>${verdict}
+      <p class="muted">Every order state change is hash-chained and certified, so a tampered or out-of-order record is caught. Verified means the recorded chain head equals the hash of the order's current state. An order with no chain yet has had no state change since it was placed — its first transition certifies it.</p>`;
     h += `<table><tr><td><b>Order</b></td><td><b>State</b></td><td><b>Chain head</b></td><td><b>Verified</b></td></tr>`;
     data.orders.forEach((o) => {
       h += `<tr><td>${o.order_id}</td><td>${o.state}</td><td>${o.chain_head ? o.chain_head.slice(0, 20) + "&hellip;" : "no chain yet"}</td><td>${o.verified ? "yes" : (o.has_chain ? "<b style='color:#e06c5a'>NO — investigate</b>" : "not yet chained")}</td></tr>`;
@@ -177,8 +253,8 @@ async function renderRates() {
   const el = $("#owner-rates");
   try {
     const data = await api("/api/owner/eleven-vt", undefined, ownerToken);
-    let h = `<div class="card"><h2>11VT records — reference rates</h2>
-      <p class="muted">${data.note}</p><table>`;
+    let h = `<div class="card"><h2>Money-split reference rates (11VT)</h2>
+      <p class="muted">${data.note} 11VT is the name for the 11-way split of cleared money used by Talent Agent Plus; this store's own ledger uses the Brick 1 10-way split instead — the two are never mixed.</p><table>`;
     Object.keys(data.rates).forEach((k) => {
       h += `<tr><td>${k}</td><td>${data.rates[k]}%</td></tr>`;
     });

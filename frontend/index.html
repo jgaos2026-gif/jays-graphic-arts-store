@@ -11,7 +11,7 @@
 </head>
 <body>
 <header>
-  <h1>JAY'S GRAPHIC ARTS <span>PEORIA, ILLINOIS &middot; (779) 396-6934</span></h1>
+  <h1>JAY'S GRAPHIC ARTS <span>PEORIA, ILLINOIS &middot; (779) 381-3167</span></h1>
   <nav>
     <button data-view="store" class="active">Store</button>
     <button data-view="orders">My Orders</button>
@@ -33,19 +33,27 @@
     </p>
     <p class="muted">How it works: Discover &rarr; Direction &rarr; Design &rarr; Revise &rarr; Deliver. Proof approval before anything is final, clean files only after final payment + approval.</p>
   </section>
+  <section class="card" id="ava-chat">
+    <h2>Ask AVA</h2>
+    <p class="muted">AVA is the assistant that runs this store. Ask her about the packages, how ordering works, or the proof behind the work. She answers from the public store — she can't take payments, change prices, or release files; those stay with the owner.</p>
+    <div id="ava-log" aria-live="polite"></div>
+    <label>Ask AVA <input id="ava-input" type="text" placeholder="e.g. How much is a logo?" maxlength="500"></label>
+    <button class="btn" onclick="askAva()">Ask AVA</button>
+    <p class="muted" id="ava-brain"></p>
+  </section>
   <section class="card">
     <h2>Why Jay's?</h2>
     <p><b>You own your files outright.</b> No subscriptions holding your logo hostage, no watermark on the final work.</p>
     <p><b>You approve the proof first.</b> We send a MOCK-DRAFT proof. Nothing is final until you say so — and clean files release only after final payment is cleared and you approve the proof.</p>
     <p><b>Honest print pricing.</b> Vistaprint print at cost + 20%, delivery at Vistaprint's actual shipping cost (never marked up), + 5% final. Every line shown before you pay.</p>
-    <p><b>Real people, local.</b> Peoria, Illinois. Call <a href="tel:+17793966934">(779) 396-6934</a> or email <a href="mailto:jgaos2026@gmail.com">jgaos2026@gmail.com</a>.</p>
+    <p><b>Real people, local.</b> Peoria, Illinois. Call <a href="tel:+17793813167">(779) 381-3167</a> or email <a href="mailto:jgaos2026@gmail.com">jgaos2026@gmail.com</a>.</p>
   </section>
   <div id="view-store"></div>
   <div id="view-orders" class="hidden"></div>
   <div id="view-account" class="hidden"></div>
 </main>
 <footer>
-  Jay's Graphic Arts LLC &middot; Peoria, Illinois &middot; (779) 396-6934 &middot; jgaos2026@gmail.com<br>
+  Jay's Graphic Arts LLC &middot; Peoria, Illinois &middot; (779) 381-3167 &middot; jgaos2026@gmail.com<br>
   Design that gives a business a face, a voice, and something worth remembering. Terms: 35% to start, balance before final clean files, proof approval before anything is final. Client owns files outright.
 </footer>
 <script src="/frontend/outbox.js"></script>

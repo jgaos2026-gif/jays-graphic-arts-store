@@ -11,6 +11,25 @@
    on reconnect — never claimed as done before the server confirms. */
 const $ = (s) => document.querySelector(s);
 const money = (c) => "$" + (c / 100).toFixed(2);
+/* Dollar amounts: accept "$1,000.50", "1,000.50" and "50" — strip
+   "$", commas and spaces, then convert dollars to cents. Refuses
+   anything that is not a number, with a plain-words error. */
+function dollarsToCents(raw, label){
+  const t = String(raw == null ? "" : raw).trim().replace(/\$/g, "").replace(/,/g, "").trim();
+  if(!/^\d+(\.\d{1,2})?$/.test(t)) throw new Error((label || "Amount") + " must be a dollar amount, like 50.00 — no letters, no extra symbols.");
+  return Math.round(parseFloat(t) * 100);
+}
+/* Every failure says what happened AND what to do next. */
+function hintFor(msg){
+  const m = String(msg || "");
+  if(m.indexOf("already exists") !== -1) return m + " Sign in below instead of creating a second account.";
+  if(m.indexOf("wrong password") !== -1) return m + " Check the password and try again.";
+  if(m.indexOf("no account") !== -1) return m + " Create an account above first, or check the email spelling.";
+  if(m.indexOf("unknown discount code") !== -1) return m + " Check the code and try again, or leave it blank for full price.";
+  if(m.indexOf("tell us what you need") !== -1) return m + " Pick a package or a service above, or write a brief.";
+  if(m.indexOf("sign in first") !== -1) return m + " Sign in on the Account tab first.";
+  return m;
+}
 let CATALOG = null;
 let CATALOG_STALE_AT = null;
 let STRIPE_MODE = "not_configured";
@@ -165,8 +184,11 @@ function briefFilePicked(input) {
 }
 
 async function vpQuote() {
-  const cost = Math.round(parseFloat($("#vp-cost").value || "0") * 100);
-  const del = Math.round(parseFloat($("#vp-delivery").value || "0") * 100);
+  let cost, del;
+  try {
+    cost = dollarsToCents($("#vp-cost").value, "Vistaprint cost");
+    del = dollarsToCents($("#vp-delivery").value, "Delivery");
+  } catch (e) { $("#vp-result").innerHTML = `<p style="color:#e06c5a">${e.message}</p>`; return; }
   try {
     const q = await api("/api/vistaprint/quote", {vistaprint_cost_cents: cost, delivery_cents: del});
     $("#vp-result").innerHTML = `<table>
@@ -201,7 +223,7 @@ async function placeOrder() {
     service_id: $("#ord-service").value || undefined,
     print_product_id: $("#ord-print").value || undefined,
     brief: brief,
-    discount_code: $("#ord-discount").value || undefined,
+    discount_code: ($("#ord-discount").value || "").trim() || undefined,
   };
   try {
     const o = await JgaOutbox.sendOrQueue("order.create", "/api/orders", body, clientToken);
@@ -211,7 +233,7 @@ async function placeOrder() {
     $("#ord-result").innerHTML = `<p>Order <b>${o.order_id}</b> placed — ${o.title}. ${pricing} We will send you a MOCK-DRAFT proof, and clean files release only after approval and cleared final payment.</p>`;
   } catch (e) {
     // Queued offline: the message says PENDING, never "placed".
-    $("#ord-result").innerHTML = `<p style="color:#e8c85a">${e.message}</p>`;
+    $("#ord-result").innerHTML = `<p style="color:#e8c85a">${hintFor(e.message)}</p>`;
   }
 }
 
@@ -233,16 +255,16 @@ function renderAccount() {
 }
 async function clientSignup() {
   try {
-    await JgaOutbox.sendOrQueue("client.signup", "/api/clients", {name: $("#su-name").value, email: $("#su-email").value, password: $("#su-pass").value}, "");
+    await JgaOutbox.sendOrQueue("client.signup", "/api/clients", {name: $("#su-name").value.trim(), email: $("#su-email").value.trim(), password: $("#su-pass").value}, "");
     $("#acct-msg").innerHTML = "<p>Account created — now sign in below.</p>";
-  } catch (e) { $("#acct-msg").innerHTML = `<p style="color:${e.queued ? "#e8c85a" : "#e06c5a"}">${e.message}</p>`; }
+  } catch (e) { $("#acct-msg").innerHTML = `<p style="color:${e.queued ? "#e8c85a" : "#e06c5a"}">${hintFor(e.message)}</p>`; }
 }
 async function clientSignin() {
   try {
-    const r = await api("/api/login-client", {email: $("#si-email").value, password: $("#si-pass").value});
+    const r = await api("/api/login-client", {email: $("#si-email").value.trim(), password: $("#si-pass").value});
     clientToken = r.token; localStorage.setItem("jga_client_token", clientToken);
     renderAccount(); show("orders");
-  } catch (e) { $("#acct-msg").innerHTML = `<p style="color:#e06c5a">${e.message}</p>`; }
+  } catch (e) { $("#acct-msg").innerHTML = `<p style="color:#e06c5a">${hintFor(e.message)}</p>`; }
 }
 function clientLogout() {
   if (clientToken) api("/api/logout", {}, clientToken).catch(() => {});
@@ -289,6 +311,40 @@ function syncOutbox() {
   JgaOutbox.sync(clientToken).then(() => { adoptSyncedSignup(); renderOrders(); }).catch(() => {});
 }
 window.addEventListener("online", syncOutbox);
+
+/* Ask AVA — public chat, no sign-in. AVA answers from the public
+   store (local brain); action demands are refused by the server and
+   recorded as Decision Records. Replies are added with textContent,
+   never innerHTML, so a visitor's words can never run as markup. */
+async function askAva() {
+  const input = document.getElementById("ava-input");
+  const log = document.getElementById("ava-log");
+  const brain = document.getElementById("ava-brain");
+  if (!input || !log) return;
+  const q = (input.value || "").trim();
+  if (!q) { if (brain) brain.textContent = "Type a question first."; return; }
+  const qEl = document.createElement("p");
+  qEl.textContent = "You: " + q;
+  log.appendChild(qEl);
+  input.value = "";
+  if (brain) brain.textContent = "AVA is thinking…";
+  try {
+    const r = await api("/api/ava/chat", {message: q});
+    const aEl = document.createElement("p");
+    aEl.textContent = "AVA: " + r.reply;
+    log.appendChild(aEl);
+    if (brain) brain.textContent = "Answered by " + r.brain + " · Shared memory: " + r.shared_memory;
+  } catch (e) {
+    const aEl = document.createElement("p");
+    aEl.textContent = "AVA: " + hintFor(e.message);
+    log.appendChild(aEl);
+    if (brain) brain.textContent = "";
+  }
+}
+(function () {
+  const input = document.getElementById("ava-input");
+  if (input) input.addEventListener("keydown", (e) => { if (e.key === "Enter") askAva(); });
+})();
 
 refreshStripeNotice();
 renderStore();
