@@ -24,6 +24,8 @@ FAKE_TEST_KEY = "sk_test_fake_for_tests_only"
 FAKE_LIVE_KEY = "sk_live_fake_for_tests_only"
 FAKE_TEST_PUB = "pk_test_fake_for_tests_only"
 FAKE_LIVE_PUB = "pk_live_fake_for_tests_only"
+FAKE_RK_TEST_KEY = "rk_test_fake_for_tests_only"
+FAKE_RK_LIVE_KEY = "rk_live_fake_for_tests_only"
 
 LIVE_LINKS = {
     "quick": {"full": "https://buy.stripe.com/live_quick_full",
@@ -223,6 +225,44 @@ class LinkSelectionTests(EnvCase):
         self.assertIn("TEST MODE", cat["stripe"]["notice"])
 
 
+class VerifyStripePaymentRestrictedKeyTests(EnvCase):
+    def test_restricted_live_key_verifies_live_payment_intent(self):
+        # The Dashboard creates restricted keys (rk_live_) by default;
+        # verify_stripe_payment must accept one for live intents.
+        import server as server_module
+        from unittest import mock
+        self.set_env(secret=FAKE_RK_LIVE_KEY)
+        payload = {"id": "pi_rklive1", "status": "succeeded",
+                   "currency": "usd", "livemode": True,
+                   "metadata": {"order_id": "ord_1"},
+                   "amount_received": 17500}
+        resp = mock.MagicMock()
+        resp.read.return_value = json.dumps(payload).encode("utf-8")
+        resp.__enter__.return_value = resp
+        with mock.patch.object(server_module.urllib.request, "urlopen",
+                               return_value=resp):
+            out = server_module.verify_stripe_payment("pi_rklive1", 17500,
+                                                      "ord_1")
+        self.assertEqual(out["id"], "pi_rklive1")
+
+    def test_restricted_test_key_refuses_live_payment_intent(self):
+        import server as server_module
+        from unittest import mock
+        self.set_env(secret=FAKE_RK_TEST_KEY)
+        payload = {"id": "pi_rklive1", "status": "succeeded",
+                   "currency": "usd", "livemode": True,
+                   "metadata": {"order_id": "ord_1"},
+                   "amount_received": 17500}
+        resp = mock.MagicMock()
+        resp.read.return_value = json.dumps(payload).encode("utf-8")
+        resp.__enter__.return_value = resp
+        with mock.patch.object(server_module.urllib.request, "urlopen",
+                               return_value=resp):
+            with self.assertRaises(JGAError):
+                server_module.verify_stripe_payment("pi_rklive1", 17500,
+                                                    "ord_1")
+
+
 class RecordPaymentMatrixTests(EnvCase):
     def _order(self, mode_secret):
         self.set_env(secret=mode_secret)
@@ -291,6 +331,18 @@ class RecordPaymentMatrixTests(EnvCase):
                                    "pi_livefull", order["price_cents"],
                                    "full", verified_payment=verified)
         self.assertTrue(out["paid_in_full"])
+        self.assertEqual(out["payments"][0]["stripe_mode"], "live")
+
+    def test_live_payment_accepted_with_restricted_live_key(self):
+        # Key "G" is a restricted key (rk_live_); record_payment must
+        # treat it as live, same as a standard sk_live_ key.
+        store, owner, _c, order = self._order(FAKE_RK_LIVE_KEY)
+        verified = self._verified(order["order_id"], "pi_livedeposit",
+                                  order["deposit_cents"], True)
+        out = store.record_payment(owner, order["order_id"],
+                                   "pi_livedeposit", order["deposit_cents"],
+                                   "deposit", verified_payment=verified)
+        self.assertTrue(out["deposit_paid"])
         self.assertEqual(out["payments"][0]["stripe_mode"], "live")
 
     def test_no_key_configured_records_nothing(self):
@@ -440,6 +492,19 @@ class ServerModeTests(EnvCase):
         h = json.loads(body)
         self.assertEqual(h["stripe_mode"], "not_configured")
         self.assertFalse(h["stripe_configured"])
+
+    def test_health_restricted_keys_count_as_configured(self):
+        # The Dashboard creates restricted keys (rk_live_/rk_test_) by
+        # default; they are real API keys for the same account and mode.
+        self.set_env(secret=FAKE_RK_TEST_KEY)
+        s, body = _call(self.base, "/api/health")
+        h = json.loads(body)
+        self.assertEqual(s, 200)
+        self.assertEqual(h["stripe_mode"], "test")
+        self.assertTrue(h["stripe_configured"])
+        self.set_env(secret=FAKE_RK_LIVE_KEY)
+        s, body = _call(self.base, "/api/health")
+        self.assertEqual(json.loads(body)["stripe_mode"], "live")
 
     def test_health_never_leaks_key_material(self):
         self.set_env(secret=FAKE_LIVE_KEY, publishable=FAKE_LIVE_PUB)
