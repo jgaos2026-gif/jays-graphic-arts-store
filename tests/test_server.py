@@ -333,6 +333,46 @@ class TestJGA(unittest.TestCase):
                       '<option value="balance">Balance 65%</option>',
                       text)
 
+    def test_pay_buttons_notice_shown_once_per_package(self):
+        # QA sweep: a project package with all three links
+        # "not_configured" showed the "Payment link not set up yet"
+        # notice three times (once per link slot). payButtons must
+        # emit that notice at most once per package, however many
+        # slots are unconfigured, and still show any configured
+        # link as a button.
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, "frontend", "app.js"),
+                  encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(text.count("Payment link not set up yet"), 1)
+        self.assertIn("unconfigured", text)
+
+    def test_see_packages_button_tolerates_missing_packages(self):
+        # QA sweep: "See packages" threw on a first-ever offline
+        # visit — #packages is only rendered after the catalog
+        # loads, so getElementById('packages') is null and the
+        # unguarded scrollIntoView() threw. The click must guard.
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, "frontend", "index.html"),
+                  encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("getElementById('packages')", text)
+        self.assertIn("if(p)p.scrollIntoView()", text)
+        self.assertNotIn("getElementById('packages').scrollIntoView()",
+                         text)
+
+    def test_server_docstring_bearer_token_not_redacted(self):
+        # QA sweep: the server.py docstring read "needs a Bearer
+        # <redacted>" — a redaction pass mangled "Bearer token."
+        # The docstring must name the token plainly again, and no
+        # "<redacted>" may remain in the file.
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, "server.py"),
+                  encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("needs a Bearer token.", text)
+        self.assertNotIn("<redacted>", text)
+
 
 if __name__ == "__main__":
     unittest.main()
