@@ -95,6 +95,16 @@ OUTBOX = outbox_mod.Outbox()
 # it means updating both. Auth (owner password) still gates everything.
 OWNER_PATH = "/jga-owner-7f3k9q2x"
 
+# Largest JSON request body accepted (bytes). Every API body is a
+# small JSON object; anything larger, a negative length, or a
+# non-numeric Content-Length is refused before any bytes are read,
+# so one request cannot hold a worker reading forever or fill memory.
+MAX_BODY_BYTES = 1024 * 1024
+
+
+class BodyError(Exception):
+    """Malformed or oversized request body: (status, message)."""
+
 APP = JGAStore()
 
 
@@ -318,7 +328,16 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        raw_len = (self.headers.get("Content-Length") or "0").strip()
+        if not raw_len.isdigit():
+            # Negative or non-numeric: rfile.read(-1) would block
+            # until the client closes the connection.
+            self.close_connection = True
+            raise BodyError(400, "invalid Content-Length")
+        n = int(raw_len)
+        if n > MAX_BODY_BYTES:
+            self.close_connection = True
+            raise BodyError(413, "request body too large")
         if not n:
             return {}
         try:
@@ -441,6 +460,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_file(os.path.join(HERE, "frontend", "owner.html"), "text/html")
             if path.startswith("/frontend/"):
                 name = os.path.basename(path)
+                if not name:
+                    return self._send(404, {"error": "not found"})
                 # The owner console is served ONLY at OWNER_PATH above.
                 # Its HTML must not be reachable by filename guess.
                 if name == "owner.html":
@@ -579,7 +600,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
-        body = self._body()
+        try:
+            body = self._body()
+        except BodyError as e:
+            return self._send(e.args[0], {"error": e.args[1]})
         tok = self._token()
         try:
             if path == "/api/outbox/sync":
@@ -715,6 +739,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, APP.set_order_state(tok, oid, body["state"]))
             if path.startswith("/api/orders/") and path.endswith("/record-payment"):
                 oid = path.split("/")[3]
+                # Only the owner records payments, and only for an
+                # order that exists. Check both BEFORE the problem
+                # reporter below: an anonymous or client caller, or a
+                # made-up order id, is refused plainly and never
+                # becomes an urgent "payment problem" (which texts
+                # John at once and is kept forever).
+                APP._require_owner(tok)
+                if oid not in APP.orders:
+                    raise JGAError("no such order")
                 key = self._idem_key()
                 hit = self._replay_get("payment.record", tok, key)
                 if hit is not None:
