@@ -10,6 +10,7 @@
    and proof approvals queue in the outbox (see outbox.js) and sync
    on reconnect — never claimed as done before the server confirms. */
 const $ = (s) => document.querySelector(s);
+function esc(s){ return String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"); }
 const money = (c) => "$" + (c / 100).toFixed(2);
 /* Dollar amounts: accept "$1,000.50", "1,000.50" and "50" — strip
    "$", commas and spaces, then convert dollars to cents. Refuses
@@ -192,7 +193,7 @@ function briefFilePicked(input) {
   const f = input.files && input.files[0];
   if (!f) { briefFileName = ""; $("#ord-file-note").innerHTML = ""; return; }
   briefFileName = f.name;
-  $("#ord-file-note").innerHTML = "Attached: <b>" + f.name + "</b> (" + Math.round(f.size / 1024) + " KB). The file name is recorded on your order — send the original file to the owner with your order number so it can be used in the design.";
+  $("#ord-file-note").innerHTML = "Attached: <b>" + esc(f.name) + "</b> (" + Math.round(f.size / 1024) + " KB). The file name is recorded on your order — send the original file to the owner with your order number so it can be used in the design.";
 }
 
 async function vpQuote() {
@@ -200,7 +201,7 @@ async function vpQuote() {
   try {
     cost = dollarsToCents($("#vp-cost").value, "Vistaprint cost");
     del = dollarsToCents($("#vp-delivery").value, "Delivery");
-  } catch (e) { $("#vp-result").innerHTML = `<p style="color:#e06c5a">${e.message}</p>`; return; }
+  } catch (e) { $("#vp-result").innerHTML = `<p style="color:#e06c5a">${esc(e.message)}</p>`; return; }
   try {
     const q = await api("/api/vistaprint/quote", {vistaprint_cost_cents: cost, delivery_cents: del});
     $("#vp-result").innerHTML = `<table>
@@ -210,7 +211,7 @@ async function vpQuote() {
       <tr><td>Subtotal</td><td>${money(q.subtotal_cents)}</td></tr>
       <tr><td>Final markup (+5%)</td><td>${money(q.final_markup_cents)}</td></tr>
       <tr><td><b>Your price</b></td><td><b>${money(q.total_cents)}</b></td></tr></table>`;
-  } catch (e) { $("#vp-result").innerHTML = `<p style="color:#e06c5a">${e.message}</p>`; }
+  } catch (e) { $("#vp-result").innerHTML = `<p style="color:#e06c5a">${esc(e.message)}</p>`; }
 }
 
 function orderPackage(id) {
@@ -244,10 +245,10 @@ async function placeOrder() {
       : o.billing === "monthly"
         ? `First month ${money(o.price_cents)} (half off), then ${money(o.full_price_cents)}/month${o.discount_code ? " (discount " + o.discount_code + " applied)" : ""}. First month ${money(o.deposit_cents)} to start — no balance.`
         : `${money(o.price_cents)}${o.discount_code ? " (discount " + o.discount_code + " applied)" : ""}. Deposit 35%: ${money(o.deposit_cents)} to start.`;
-    $("#ord-result").innerHTML = `<p>Order <b>${o.order_id}</b> placed — ${o.title}. ${pricing} We will send you a MOCK-DRAFT proof, and clean files release only after approval and cleared final payment.</p>`;
+    $("#ord-result").innerHTML = `<p>Order <b>${esc(o.order_id)}</b> placed — ${esc(o.title)}. ${pricing} We will send you a MOCK-DRAFT proof, and clean files release only after approval and cleared final payment.</p>`;
   } catch (e) {
     // Queued offline: the message says PENDING, never "placed".
-    $("#ord-result").innerHTML = `<p style="color:#e8c85a">${hintFor(e.message)}</p>`;
+    $("#ord-result").innerHTML = `<p style="color:#e8c85a">${esc(hintFor(e.message))}</p>`;
   }
 }
 
@@ -271,14 +272,14 @@ async function clientSignup() {
   try {
     await JgaOutbox.sendOrQueue("client.signup", "/api/clients", {name: $("#su-name").value.trim(), email: $("#su-email").value.trim(), password: $("#su-pass").value}, "");
     $("#acct-msg").innerHTML = "<p>Account created — now sign in below.</p>";
-  } catch (e) { $("#acct-msg").innerHTML = `<p style="color:${e.queued ? "#e8c85a" : "#e06c5a"}">${hintFor(e.message)}</p>`; }
+  } catch (e) { $("#acct-msg").innerHTML = `<p style="color:${e.queued ? "#e8c85a" : "#e06c5a"}">${esc(hintFor(e.message))}</p>`; }
 }
 async function clientSignin() {
   try {
     const r = await api("/api/login-client", {email: $("#si-email").value.trim(), password: $("#si-pass").value});
     clientToken = r.token; localStorage.setItem("jga_client_token", clientToken);
     renderAccount(); show("orders");
-  } catch (e) { $("#acct-msg").innerHTML = `<p style="color:#e06c5a">${hintFor(e.message)}</p>`; }
+  } catch (e) { $("#acct-msg").innerHTML = `<p style="color:#e06c5a">${esc(hintFor(e.message))}</p>`; }
 }
 function clientLogout() {
   if (clientToken) api("/api/logout", {}, clientToken).catch(() => {});
@@ -304,15 +305,15 @@ async function renderOrders() {
     const orders = await api("/api/orders", undefined, clientToken);
     if (!orders.length) { el.innerHTML = `<div class="card"><h2>My Orders</h2><p>No orders yet. Pick a package or service on the Store tab.</p></div>`; return; }
     el.innerHTML = `<div class="card"><h2>My Orders</h2>` + orders.map((o) => `
-      <div class="pkg"><h3>${o.title}</h3>
-      <p><span class="tag">${o.order_id}</span> <span class="state ${o.state}">${o.state}</span> &middot; proof: <b>${o.proof === "sent" ? "MOCK-DRAFT proof waiting for your approval" : o.proof}</b></p>
-      <p class="muted">${o.brief || ""}</p>
+      <div class="pkg"><h3>${esc(o.title)}</h3>
+      <p><span class="tag">${esc(o.order_id)}</span> <span class="state ${esc(o.state)}">${esc(o.state)}</span> &middot; proof: <b>${o.proof === "sent" ? "MOCK-DRAFT proof waiting for your approval" : o.proof}</b></p>
+      <p class="muted">${esc(o.brief || "")}</p>
       <p>${orderPricingLine(o)}</p>
       ${o.vistaprint ? `<p class="muted">Vistaprint cost ${money(o.vistaprint.vistaprint_cost_cents)} +20% = ${money(o.vistaprint.product_cents)}, delivery ${money(o.vistaprint.delivery_cents)}, +5% = ${money(o.vistaprint.final_markup_cents)}, total ${money(o.vistaprint.total_cents)}</p>` : ""}
       ${o.proof === "sent" ? `<button class="btn" onclick="approveProof('${o.order_id}')">Approve this MOCK-DRAFT proof</button>` : ""}
       ${o.clean_files_released ? `<p><b>Clean files released — thank you!</b></p>` : ""}
       </div>`).join("") + `</div>`;
-  } catch (e) { el.innerHTML = `<div class="card"><p style="color:#e06c5a">${e.message}</p></div>`; }
+  } catch (e) { el.innerHTML = `<div class="card"><p style="color:#e06c5a">${esc(e.message)}</p></div>`; }
 }
 async function approveProof(oid) {
   try { await JgaOutbox.sendOrQueue("order.approve-proof", "/api/orders/" + oid + "/approve-proof", {}, clientToken); renderOrders(); }

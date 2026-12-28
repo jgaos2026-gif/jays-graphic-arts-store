@@ -17,7 +17,7 @@ function dollarsToCents(raw, label){
   if(!/^\d+(\.\d{1,2})?$/.test(t)) throw new Error((label || "Amount") + " must be a dollar amount, like 50.00.");
   return Math.round(parseFloat(t) * 100);
 }
-function esc(s){ return String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+function esc(s){ return String(s == null ? "" : s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;"); }
 let ownerToken = localStorage.getItem("jga_owner_token") || "";
 let STRIPE_MODE = "not_configured";
 
@@ -70,13 +70,13 @@ function renderOwner() {
 }
 async function ownerSetup() {
   try { await api("/api/setup-owner", {password: $("#ow-setup").value, setup_token: $("#ow-setup-token").value}); $("#owner-msg").innerHTML = "<p>Owner set — now sign in.</p>"; }
-  catch (e) { $("#owner-msg").innerHTML = `<p style="color:#e06c5a">${e.message}</p>`; }
+  catch (e) { $("#owner-msg").innerHTML = `<p style="color:#e06c5a">${esc(e.message)}</p>`; }
 }
 async function ownerSignin() {
   try {
     const r = await api("/api/login-owner", {password: $("#ow-pass").value});
     ownerToken = r.token; localStorage.setItem("jga_owner_token", ownerToken); renderOwner();
-  } catch (e) { $("#owner-msg").innerHTML = `<p style="color:#e06c5a">${e.message}</p>`; }
+  } catch (e) { $("#owner-msg").innerHTML = `<p style="color:#e06c5a">${esc(e.message)}</p>`; }
 }
 function ownerLogout() {
   if (ownerToken) api("/api/logout", {}, ownerToken).catch(() => {});
@@ -86,11 +86,11 @@ function ownerLogout() {
 }
 
 function orderCard(o) {
-  return `<div class="pkg"><h3>${o.title}</h3>
-    <p><span class="tag">${o.order_id}</span> <span class="state ${o.state}">${o.state}</span> &middot; proof: <b>${o.proof}</b> &middot; client ${o.client_id}</p>
-    <p class="muted">${o.brief || ""}</p>
-    <p>Price ${o.price_cents == null ? "awaiting owner quote" : money(o.price_cents)}${o.discount_code ? " (discount " + o.discount_code + ", was " + money(o.full_price_cents) + ")" : ""} &middot; deposit ${o.deposit_paid ? "paid" : "due"} &middot; balance ${o.balance_paid ? "paid" : "due"} &middot; paid in full: ${o.paid_in_full ? "yes" : "no"}</p>
-    <p class="muted">Payments: ${o.payments.length ? o.payments.map((p) => p.kind + " " + money(p.amount_cents) + " (" + p.stripe_object_id + ", " + (p.stripe_mode || "?") + " mode)").join("; ") : "none recorded"}</p>
+  return `<div class="pkg"><h3>${esc(o.title)}</h3>
+    <p><span class="tag">${esc(o.order_id)}</span> <span class="state ${esc(o.state)}">${esc(o.state)}</span> &middot; proof: <b>${esc(o.proof)}</b> &middot; client ${esc(o.client_id)}</p>
+    <p class="muted">${esc(o.brief || "")}</p>
+    <p>Price ${o.price_cents == null ? "awaiting owner quote" : money(o.price_cents)}${o.discount_code ? " (discount " + esc(o.discount_code) + ", was " + money(o.full_price_cents) + ")" : ""} &middot; deposit ${o.deposit_paid ? "paid" : "due"} &middot; balance ${o.balance_paid ? "paid" : "due"} &middot; paid in full: ${o.paid_in_full ? "yes" : "no"}</p>
+    <p class="muted">Payments: ${o.payments.length ? o.payments.map((p) => esc(p.kind) + " " + money(p.amount_cents) + " (" + esc(p.stripe_object_id) + ", " + esc(p.stripe_mode || "?") + " mode)").join("; ") : "none recorded"}</p>
     ${o.quote_pending ? `<div style="margin:8px 0"><label>Verified Vistaprint cost (dollars)</label><input id="vp-cost-${o.order_id}" type="number" step="0.01" min="0"><label>Delivery (dollars)</label><input id="vp-delivery-${o.order_id}" type="number" step="0.01" min="0"><button class="btn" onclick="setPrintQuote('${o.order_id}')">Set owner quote</button></div>` : ""}
     <button class="btn ghost" onclick="setState('${o.order_id}','IN_DESIGN')">Start design</button>
     <button class="btn ghost" onclick="setState('${o.order_id}','PROOF_SENT')">Send MOCK-DRAFT proof</button>
@@ -179,7 +179,7 @@ async function renderOwnerDash() {
       const data = JSON.parse(saved);
     el.innerHTML = `<p style="color:#e8c85a"><b>Offline — STALE, showing orders saved at ${data.at}.</b> They may be out of date; changes need a connection.</p><h3>All orders (${data.orders.length}) — saved copy</h3>` + (data.orders.length ? data.orders.map(orderCard).join("") : "<p>No orders yet.</p>");
     } else {
-      el.innerHTML = `<p style="color:#e06c5a">${e.message}</p><p class="muted">No saved copy available — connect and reload.</p>`;
+      el.innerHTML = `<p style="color:#e06c5a">${esc(e.message)}</p><p class="muted">No saved copy available — connect and reload.</p>`;
     }
   }
 }
@@ -220,19 +220,19 @@ async function renderBctPanel() {
     try {
       const v = await api("/api/owner/bct/verify", undefined, ownerToken);
       verdict = `<p><b>BCT verdict: ${v.all_verified ? "ALL VERIFIED" : "INVESTIGATE — something does not verify"}</b> — ${v.orders_checked} orders checked (${v.chained} chained, ${v.unchained} not yet chained), ${v.rejections.length} rejections. ${v.note}.</p>`
-        + (v.unverified.length ? `<p style="color:#e06c5a"><b>Unverified orders:</b> ${v.unverified.join(", ")}</p>` : "");
+        + (v.unverified.length ? `<p style="color:#e06c5a"><b>Unverified orders:</b> ${esc(v.unverified.join(", "))}</p>` : "");
     } catch (e) {
-      verdict = `<p class="muted">BCT verdict unavailable (${e.message}) — the per-order table below still stands on its own.</p>`;
+      verdict = `<p class="muted">BCT verdict unavailable (${esc(e.message)}) — the per-order table below still stands on its own.</p>`;
     }
     let h = `<div class="card"><h2>Proof of braid — checks every order change was recorded in order (BCT)</h2>${verdict}
       <p class="muted">Every order state change is hash-chained and certified, so a tampered or out-of-order record is caught. Verified means the recorded chain head equals the hash of the order's current state. An order with no chain yet has had no state change since it was placed — its first transition certifies it.</p>`;
     h += `<table><tr><td><b>Order</b></td><td><b>State</b></td><td><b>Chain head</b></td><td><b>Verified</b></td></tr>`;
     data.orders.forEach((o) => {
-      h += `<tr><td>${o.order_id}</td><td>${o.state}</td><td>${o.chain_head ? o.chain_head.slice(0, 20) + "&hellip;" : "no chain yet"}</td><td>${o.verified ? "yes" : (o.has_chain ? "<b style='color:#e06c5a'>NO — investigate</b>" : "not yet chained")}</td></tr>`;
+      h += `<tr><td>${esc(o.order_id)}</td><td>${esc(o.state)}</td><td>${o.chain_head ? o.chain_head.slice(0, 20) + "&hellip;" : "no chain yet"}</td><td>${o.verified ? "yes" : (o.has_chain ? "<b style='color:#e06c5a'>NO — investigate</b>" : "not yet chained")}</td></tr>`;
     });
     h += `</table>`;
     if (data.rejections.length) {
-      h += `<p style="color:#e06c5a"><b>BCT rejections (${data.rejections.length}):</b> ${data.rejections.map((r) => r.order_id + " " + r.from_state + " → " + r.to_state + ": " + r.reason).join("; ")}</p>`;
+      h += `<p style="color:#e06c5a"><b>BCT rejections (${data.rejections.length}):</b> ${data.rejections.map((r) => esc(r.order_id) + " " + esc(r.from_state) + " → " + esc(r.to_state) + ": " + esc(r.reason)).join("; ")}</p>`;
     } else {
       h += `<p class="muted">No BCT rejections recorded.</p>`;
     }
@@ -240,12 +240,12 @@ async function renderBctPanel() {
       const v = await api("/api/store/verify", undefined, ownerToken);
       h += `<p class="muted">Evidence ledger: store is <b>${v.store}</b>${v.evidence_chain_valid === null ? " — in-memory, nothing to verify" : (v.evidence_chain_valid ? " — chain valid" : " — <b style='color:#e06c5a'>CHAIN INVALID</b>")}</p>`;
     } catch (e) {
-      h += `<p class="muted">Evidence ledger check unavailable (${e.message}) — the chain heads above still stand on their own.</p>`;
+      h += `<p class="muted">Evidence ledger check unavailable (${esc(e.message)}) — the chain heads above still stand on their own.</p>`;
     }
     h += `</div>`;
     el.innerHTML = h;
   } catch (e) {
-    el.innerHTML = `<div class="card"><h2>Proof of braid (BCT)</h2><p style="color:#e06c5a">${e.message}</p></div>`;
+    el.innerHTML = `<div class="card"><h2>Proof of braid (BCT)</h2><p style="color:#e06c5a">${esc(e.message)}</p></div>`;
   }
 }
 
@@ -265,7 +265,7 @@ async function renderRates() {
     h += `</table><p class="muted">Monthly packages: first month half off, then the regular monthly price — no free first month. Project packages: 35% deposit to start, balance before final clean files.</p></div>`;
     el.innerHTML = h;
   } catch (e) {
-    el.innerHTML = `<div class="card"><h2>11VT records — reference rates</h2><p style="color:#e06c5a">${e.message}</p></div>`;
+    el.innerHTML = `<div class="card"><h2>11VT records — reference rates</h2><p style="color:#e06c5a">${esc(e.message)}</p></div>`;
   }
 }
 

@@ -185,7 +185,7 @@ bypass around John's approval.
 ~/workspace/venv-pytest/bin/pytest -q
 ```
 
-235 tests, all passing (Nov 16, 2026). Covers: health + public catalog,
+233 tests, all passing on 2026-12-17 (Linux, Python 3.12; run with HTTP(S)_PROXY unset — the server tests talk to 127.0.0.1). The earlier "235" count did not match the suite: the unchanged suite has 228 tests, plus 5 hardening regression tests. Covers: health + public catalog,
 the real Stripe links verbatim, the Vistaprint $50/$8 = $71.40 example,
 the full order journey (order → design → proof → approve → deposit →
 balance → deliver), negatives (unauthenticated order refused, second
@@ -211,6 +211,8 @@ through a fake shared chain, duplicate refusal, sync stopping on
 divergence, connection states, authority allow-list and every
 refusal kind, owner-only `/api/ava/*` endpoints, AVA order.state
 applied end-to-end).
+
+Security regression tests (`tests/test_hardening_2026_12_17.py`, all 5 fail on 3c510b2 and pass after the fix): a client's order brief containing markup is escaped in the owner console (rendered with the real `orderCard()` in node), an anonymous or client `record-payment` call creates no owner problem, negative / non-numeric / oversized `Content-Length` is refused with 400/413 before reading, and `GET /frontend/` is a 404 instead of a 500 with a filesystem path.
 
 ## Limits — read before a real client uses it
 
@@ -238,3 +240,4 @@ applied end-to-end).
   portfolio photos — no portfolio images exist in this repo. John
   supplying real work photos is still open.
 - Nothing in this package links out to any app-builder service.
+- Not tested: login rate limiting / lockout (there is none), account-enumeration-safe login errors (errors differ for unknown email vs wrong password), and behavior under real concurrent load.
